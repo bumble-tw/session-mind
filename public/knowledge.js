@@ -10,6 +10,8 @@
     pasteMode: 'compact', // 'compact' | 'path'
     cards: [],
     projectMaps: [],
+    projectNotes: [],           // AI 偵測到的專案筆記資料夾中的 .md（project-links）
+    links: { repoRoot: '', status: 'none', entry: null, error: '', cwd: '' }, // 目前專案的關聯資料夾紀錄
     cardsLoaded: false,
     cardsError: '',
     adrs: [],
@@ -121,7 +123,7 @@
     cardBtn.setAttribute('aria-expanded', String(isCards));
     adrBtn.setAttribute('aria-expanded', String(isAdr));
     const chev = (on) => (on ? ico('chevron-up', 'ico-xs') : '');
-    cardBtn.innerHTML = `${ico('book-open', 'ico-xs')}<span>知識卡</span><span class="concl-cnt">${kn.cards.length || ''}</span>${chev(isCards)}`;
+    cardBtn.innerHTML = `${ico('book-open', 'ico-xs')}<span>知識卡</span><span class="concl-cnt">${(kn.cards.length + kn.projectNotes.length) || ''}</span>${chev(isCards)}`;
     adrBtn.innerHTML = `${ico('shield', 'ico-xs')}<span>ADR</span><span class="concl-cnt">${kn.adrs.length || ''}</span>${chev(isAdr)}`;
     const body = $('knowledgeBody');
     const conclBody = $('conclBody');
@@ -149,7 +151,8 @@
     if (kn.cardsLoaded && !force) return;
     try {
       const hint = currentRepoHint();
-      const d = await apiGet(`/api/vault/concepts?project=${encodeURIComponent(hint)}`);
+      const d = await apiGet(`/api/vault/concepts?project=${encodeURIComponent(hint)}&cwd=${encodeURIComponent(currentCwd())}&wslDistro=${encodeURIComponent(currentWslDistro())}`);
+      kn.projectNotes = Array.isArray(d.projectNotes) ? d.projectNotes : [];
       kn.vaultDir = d.vaultDir || '';
       kn.cards = Array.isArray(d.cards) ? d.cards : [];
       kn.projectMaps = Array.isArray(d.projectMaps) ? d.projectMaps : [];
@@ -186,6 +189,7 @@
       kn.adrRepoName = d.repoName || '';
       kn.adrRelDir = d.adrRelDir || '';
       kn.adrOverrideDir = d.overrideDir || '';
+      kn.adrLinkedDir = d.linkedAdrDir || '';
       kn.adrWslDistro = d.wslDistro || wd || '';
       kn.adrZhAuto = d.zhAutoSummary === true;
       updateTabButtons();
@@ -214,7 +218,7 @@
     if (!box) return;
     const opts = kn.activeTab === 'adr'
       ? [['all', '全部'], ['confirmed', adrStatusLabel('confirmed')], ['observing', adrStatusLabel('observing')]]
-      : [['all', '全部'], ['inbox', '📥 inbox'], ['seedling', '🌱 seedling'], ['growing', '🌿 growing'], ['evergreen', '🌲 evergreen']];
+      : [['all', '全部'], ...(kn.projectNotes.length ? [['project', '📁 專案筆記']] : []), ['inbox', '📥 inbox'], ['seedling', '🌱 seedling'], ['growing', '🌿 growing'], ['evergreen', '🌲 evergreen']];
     box.innerHTML = opts.map(([val, lbl]) =>
       `<button type="button" class="kn-flt${kn.statusFilter === val ? ' is-on' : ''}" data-kn-flt="${val}" aria-pressed="${kn.statusFilter === val}">${esc(lbl)}</button>`
     ).join('');
@@ -308,15 +312,57 @@
     return `<div class="concl-empty kn-list-cap" role="note">顯示 ${LIST_LIMIT} / ${total} 筆，請用搜尋或篩選縮小範圍</div>`;
   }
 
+  // 專案關聯資料夾狀態列（尚未偵測／偵測中／失敗時才顯示；偵測一律由使用者手動觸發）
+  function linksBannerHtml() {
+    const L = kn.links;
+    if (!L.repoRoot) return '';
+    if (L.status === 'none') {
+      return `<div class="kn-links-banner" role="note"><span>此專案尚未偵測技能／專案筆記／ADR 資料夾</span><button type="button" class="mini" data-kn-links-detect="1" title="以 AI 掃描此 repo 與 Vault 專案夾，結果依專案記住，之後不用再偵測">以 AI 偵測</button></div>`;
+    }
+    if (L.status === 'running') {
+      return `<div class="kn-links-banner is-running" role="status">${ico('loader-circle', 'ico-xs spin')}<span>正在以 AI 偵測此專案的技能／專案筆記／ADR 資料夾（每個專案只做一次）…</span></div>`;
+    }
+    if (L.status === 'error') {
+      return `<div class="kn-links-banner is-error" role="status"><span>專案資料夾偵測失敗：${esc(L.error || '未知錯誤')}</span><button type="button" class="mini" data-kn-links-detect="1">重試</button></div>`;
+    }
+    return '';
+  }
+
+  function noteRowHtml(n) {
+    const tip = [n.title, `位置：${n.dir}/${n.relPath}`, n.oneLiner || ''].filter(Boolean).join('\n');
+    return `<div class="kn-card is-note" role="listitem" draggable="true" data-kn-kind="note" data-kn-id="${esc(n.id)}">
+          <button type="button" class="kn-card-main" data-kn-open-note="${esc(n.id)}" title="${esc(tip)}">
+            <div class="kn-card-head">
+              <span class="kn-status-dot" aria-hidden="true">📁</span>
+              <span class="kn-card-title">${esc(n.title)}</span>
+              <span class="kn-chip is-project" title="AI 偵測到的專案筆記資料夾：${esc(n.dir)}">${esc(n.dir)}</span>
+            </div>
+            <div class="kn-card-sub">${esc(n.oneLiner || n.relPath)}</div>
+          </button>
+          <button type="button" class="concl-port kn-port" data-kn-port-kind="note" data-kn-port-id="${esc(n.id)}" title="按住拖曳到下方終端機貼入此專案筆記" aria-label="拖曳專案筆記 ${esc(n.title)} 到終端機">${ico('link', 'ico-xs')}</button>
+        </div>`;
+  }
+
   function renderKnowledgeList() {
     renderFilters();
     const listEl = $('knList');
     if (!listEl) return;
     const q = kn.search.trim().toLowerCase();
+    const banner = linksBannerHtml();
 
     if (kn.activeTab === 'cards') {
+      const notes = (kn.statusFilter === 'all' || kn.statusFilter === 'project')
+        ? kn.projectNotes.filter(n => !q || `${n.title} ${n.relPath} ${n.dir} ${n.oneLiner}`.toLowerCase().includes(q))
+        : [];
+      const notesHtml = notes.length
+        ? `<div class="kn-section-label" role="presentation">📁 專案筆記 · ${notes.length}</div>${notes.slice(0, LIST_LIMIT).map(noteRowHtml).join('')}`
+        : '';
+      if (kn.statusFilter === 'project') {
+        listEl.innerHTML = banner + (notesHtml || '<div class="concl-empty">沒有符合條件的專案筆記</div>');
+        return;
+      }
       if (!kn.cards.length) {
-        listEl.innerHTML = `<div class="concl-empty">${esc(kn.cardsError || '尚未找到 Concepts/*.md 知識卡')} · <button type="button" class="mini" data-kn-open-settings>設定 Vault 路徑</button></div>`;
+        listEl.innerHTML = banner + notesHtml + `<div class="concl-empty">${esc(kn.cardsError || '尚未找到 Concepts/*.md 知識卡')} · <button type="button" class="mini" data-kn-open-settings>設定 Vault 路徑</button></div>`;
         return;
       }
       const filtered = kn.cards.filter(c => {
@@ -329,10 +375,11 @@
         return `${c.title} ${c.name} ${(c.aliases || []).join(' ')} ${c.oneLiner} ${(c.tags || []).join(' ')}`.toLowerCase().includes(q);
       });
       if (!filtered.length) {
-        listEl.innerHTML = '<div class="concl-empty">沒有符合篩選條件的知識卡</div>';
+        listEl.innerHTML = banner + notesHtml + '<div class="concl-empty">沒有符合篩選條件的知識卡</div>';
         return;
       }
-      listEl.innerHTML = filtered.slice(0, LIST_LIMIT).map(c => {
+      const cardsLabel = notesHtml ? `<div class="kn-section-label" role="presentation">📚 知識卡 · ${filtered.length}</div>` : '';
+      listEl.innerHTML = banner + notesHtml + cardsLabel + filtered.slice(0, LIST_LIMIT).map(c => {
         const isInbox = c.folder === 'inbox';
         const cid = c.cardId || c.name;
         const dot = isInbox ? '📥' : (c.status === 'evergreen' ? '🌲' : (c.status === 'growing' ? '🌿' : '🌱'));
@@ -361,7 +408,7 @@
     if (kn.activeTab === 'adr') {
       if (!kn.adrs.length) {
         const hint = kn.adrRepoName ? `在 ${kn.adrRepoName} 找不到預設 ADR 目錄` : '請先選擇一個有工作目錄的對話';
-        listEl.innerHTML = `<div class="concl-empty">${esc(hint)} · <button type="button" class="mini" data-kn-open-settings>指定 ADR 路徑</button></div>`;
+        listEl.innerHTML = banner + `<div class="concl-empty">${esc(hint)} · <button type="button" class="mini" data-kn-open-settings>指定 ADR 路徑</button></div>`;
         return;
       }
       const filtered = kn.adrs.filter(a => {
@@ -371,10 +418,10 @@
         return `${a.title} ${a.relPath} ${a.tldr} ${zh.title || ''} ${zh.tldr || ''}`.toLowerCase().includes(q);
       });
       if (!filtered.length) {
-        listEl.innerHTML = '<div class="concl-empty">沒有符合條件的 ADR 文件</div>';
+        listEl.innerHTML = banner + '<div class="concl-empty">沒有符合條件的 ADR 文件</div>';
         return;
       }
-      listEl.innerHTML = filtered.slice(0, LIST_LIMIT).map(a => {
+      listEl.innerHTML = banner + filtered.slice(0, LIST_LIMIT).map(a => {
         const zh = a.zh || {};
         const hasZhTitle = !!zh.title;
         const mainTitle = zh.title || a.title;
@@ -476,6 +523,21 @@
     }
   }
 
+  function noteUrl(id) {
+    return `/api/project-links/note?cwd=${encodeURIComponent(currentCwd())}&wslDistro=${encodeURIComponent(currentWslDistro())}&id=${encodeURIComponent(id)}`;
+  }
+
+  async function openNoteReader(id, { pushHistory = true } = {}) {
+    try {
+      const d = await apiGet(noteUrl(id));
+      if (pushHistory && kn.readerCurrent) kn.readerHistory.push(kn.readerCurrent);
+      kn.readerCurrent = { kind: 'note', data: d.note };
+      renderReaderModal();
+    } catch (err) {
+      toast('讀取專案筆記失敗：' + err.message, 4000);
+    }
+  }
+
   async function openAdrReader(relPath, { pushHistory = true } = {}) {
     try {
       const cwd = currentCwd();
@@ -504,6 +566,11 @@
         statusSel.classList.remove('hidden');
         statusSel.value = ['seedling', 'growing', 'evergreen'].includes(data.status) ? data.status : 'seedling';
       }
+    } else if (kind === 'note') {
+      if (statusSel) statusSel.classList.add('hidden');
+      badge.classList.remove('hidden');
+      badge.textContent = '專案筆記';
+      badge.className = 'kn-status-badge is-general';
     } else {
       if (statusSel) statusSel.classList.add('hidden');
       badge.classList.remove('hidden');
@@ -530,6 +597,13 @@
       if (data.lastReview) metaParts.push(`上次複習：${data.lastReview}`);
       if (data.tags && data.tags.length) metaParts.push(data.tags.map(t => `#${t}`).join(' '));
       $('knReaderMeta').textContent = metaParts.join(' · ');
+      $('knReaderBody').innerHTML = renderObsidianMarkdown(data.body || '', { isCard: true });
+    } else if (kind === 'note') {
+      if (renameBtn) renameBtn.classList.add('hidden');
+      interBtn.classList.add('hidden');
+      revBtn.classList.add('hidden');
+      obsLink.classList.add('hidden');
+      $('knReaderMeta').textContent = data.filePath || '';
       $('knReaderBody').innerHTML = renderObsidianMarkdown(data.body || '', { isCard: true });
     } else {
       if (renameBtn) renameBtn.classList.add('hidden');
@@ -637,6 +711,10 @@
   }
 
   async function fetchPasteTextFor(kind, id) {
+    if (kind === 'note') {
+      const d = await apiGet(noteUrl(id));
+      return kn.pasteMode === 'path' ? d.note.pathText : d.note.compactText;
+    }
     if (kind === 'card') {
       const d = await apiGet(`/api/vault/concept?name=${encodeURIComponent(id)}`);
       return kn.pasteMode === 'path' ? d.card.pathText : d.card.compactText;
@@ -714,6 +792,10 @@
     }
 
     if (!hoverNode) return;
+    if (kind === 'note') {
+      toast('專案筆記目前只支援拖到下方終端機貼入', 3000);
+      return;
+    }
     const turnId = hoverNode.dataset.id;
     const b = bridge();
     if (!b || !b.getState().current) return;
@@ -995,12 +1077,105 @@
     }
   }
 
+  // ---- 專案關聯資料夾（AI 偵測技能／專案筆記／ADR 資料夾，依 repo 記住） ----
+  async function refreshProjectLinks() {
+    const cwd = currentCwd();
+    if (!cwd) {
+      kn.links = { repoRoot: '', status: 'none', entry: null, error: '', cwd: '' };
+      return kn.links;
+    }
+    try {
+      const d = await apiGet(`/api/project-links?cwd=${encodeURIComponent(cwd)}&wslDistro=${encodeURIComponent(currentWslDistro())}`);
+      kn.links = { repoRoot: d.repoRoot || '', status: d.status || 'none', entry: d.entry || null, error: d.error || '', cwd };
+    } catch {
+      kn.links = { repoRoot: '', status: 'none', entry: null, error: '', cwd };
+    }
+    return kn.links;
+  }
+
+  function afterLinksChanged() {
+    renderLinksSettings();
+    Promise.all([loadConcepts({ force: true }), loadAdrs({ force: true })]).then(() => {
+      if (kn.activeTab) renderKnowledgeList();
+    });
+    document.dispatchEvent(new CustomEvent('sm:project-links-change'));
+  }
+
+  async function detectProjectLinks({ force = false } = {}) {
+    const cwd = currentCwd();
+    if (!cwd) { toast('請先選擇一個有工作目錄的對話', 2600); return; }
+    if (kn.links.status === 'running' && kn.links.cwd === cwd) return;
+    kn.links = { ...kn.links, status: 'running', error: '', cwd };
+    if (kn.activeTab) renderKnowledgeList();
+    renderLinksSettings();
+    try {
+      await apiPost('/api/project-links/detect', { cwd, wslDistro: currentWslDistro(), force });
+      if (currentCwd() !== cwd) return; // 偵測期間已切換對話
+      await refreshProjectLinks();
+      toast(force ? '已重新偵測並記住此專案的關聯資料夾' : '已偵測並記住此專案的關聯資料夾', 2600);
+      afterLinksChanged();
+    } catch (err) {
+      if (currentCwd() !== cwd) return;
+      kn.links = { ...kn.links, status: 'error', error: err.message };
+      if (kn.activeTab) renderKnowledgeList();
+      renderLinksSettings();
+    }
+  }
+
+  // 打開知識卡／ADR 頁籤時呼叫：只讀取此 repo 的偵測狀態（不會自動呼叫 AI；偵測由使用者按鈕觸發）
+  async function ensureProjectLinks() {
+    const cwd = currentCwd();
+    if (!cwd) return;
+    const L = (kn.links.cwd === cwd && kn.links.status !== 'running') ? kn.links : await refreshProjectLinks();
+    if (currentCwd() !== cwd || !L.repoRoot) return;
+    if (L.status === 'running') {
+      // 偵測仍在進行（例如另一個分頁觸發的）：稍後再查一次結果
+      if (kn.activeTab) renderKnowledgeList();
+      setTimeout(async () => {
+        if (currentCwd() !== cwd) return;
+        const L2 = await refreshProjectLinks();
+        if (L2.status === 'running') ensureProjectLinks();
+        else afterLinksChanged();
+      }, 4000);
+      return;
+    }
+    if (kn.activeTab) renderKnowledgeList(); // 顯示「尚未偵測」按鈕或錯誤狀態
+  }
+
+  function renderLinksSettings() {
+    const box = $('knLinksBox');
+    if (!box) return;
+    const L = kn.links;
+    if (!L.repoRoot) {
+      box.innerHTML = '<div class="muted kn-hint">目前未選取含工作目錄的對話</div>';
+      return;
+    }
+    const e = L.entry;
+    const root = L.repoRoot.replace(/[\\/]+$/, '');
+    const rel = (p) => (p && p.toLowerCase().startsWith(root.toLowerCase()) ? (p.slice(root.length).replace(/^[\\/]/, '') || '.') : p);
+    const row = (label, dirs) => `<div class="kn-links-row"><span class="kn-links-k">${esc(label)}</span><span class="kn-links-v">${
+      dirs.length ? dirs.map(d => `<code title="${esc(d)}">${esc(rel(d))}</code>`).join(' ') : '<span class="muted">（無）</span>'}</span></div>`;
+    let body;
+    if (L.status === 'running') body = '<div class="muted kn-hint">偵測中…</div>';
+    else if (L.status === 'unsupported') {
+      box.innerHTML = '<div class="muted kn-hint">目前對話開在家目錄或磁碟根目錄，不做專案資料夾偵測</div>';
+      return;
+    } else if (!e) body = `<div class="muted kn-hint">${L.status === 'error' ? `上次偵測失敗：${esc(L.error)}` : '此專案尚未偵測（按下方按鈕，或在知識卡／ADR 頁籤按「以 AI 偵測」）'}</div>`;
+    else {
+      body = row('技能', e.skillsDirs || []) + row('專案筆記', e.cardDirs || []) + row('ADR', e.adrDir ? [e.adrDir] : [])
+        + `<div class="muted kn-hint">${e.by === 'ai' ? 'AI 判斷' : '掃描結果'}${e.reason ? `：${esc(e.reason)}` : ''}（${esc(String(e.at || '').slice(0, 10))}）</div>`;
+    }
+    box.innerHTML = `<div class="muted kn-hint">專案根目錄：${esc(L.repoRoot)}</div>${body}
+      <button type="button" class="mini" data-kn-links-detect="1"${L.status === 'running' ? ' disabled' : ''} title="請 AI 判斷此專案的技能／專案筆記／ADR 資料夾並記住（使用 Claude Haiku，消耗少量 token）">${e ? '重新偵測' : '以 AI 偵測'}</button>`;
+  }
+
   function openSettingsDialog() {
     $('knVaultInput').value = kn.vaultDir || '';
     $('knAdrInput').value = kn.adrOverrideDir || '';
     $('knAdrRepoHint').textContent = kn.adrRepoRoot
       ? `目前專案根目錄：${kn.adrRepoRoot}${kn.adrRelDir ? `（目前偵測：${kn.adrRelDir}）` : '（尚未偵測到預設 ADR 目錄）'}`
       : '目前未選取含工作目錄的對話';
+    renderLinksSettings();
     $('knPasteModeSelect').value = kn.pasteMode;
     const zhAuto = $('knAdrZhAutoInput');
     if (zhAuto) zhAuto.checked = !!kn.adrZhAuto;
@@ -1022,6 +1197,7 @@
       kn.search = '';
       $('knSearch').value = '';
       updateTabButtons();
+      ensureProjectLinks();
       await loadConcepts({ force: true });
       renderKnowledgeList();
     });
@@ -1039,6 +1215,7 @@
       kn.search = '';
       $('knSearch').value = '';
       updateTabButtons();
+      ensureProjectLinks();
       await loadAdrs({ force: true });
       renderKnowledgeList();
     });
@@ -1106,6 +1283,9 @@
     // 知識卡清單點擊與連結埠拖曳
     $('knList').addEventListener('click', (e) => {
       if (e.target.closest('[data-kn-open-settings]')) { openSettingsDialog(); return; }
+      if (e.target.closest('[data-kn-links-detect]')) { detectProjectLinks({ force: kn.links.status !== 'none' }); return; }
+      const nBtn = e.target.closest('[data-kn-open-note]');
+      if (nBtn) { kn.readerHistory = []; openNoteReader(nBtn.dataset.knOpenNote, { pushHistory: false }); return; }
       const cBtn = e.target.closest('[data-kn-open-card]');
       if (cBtn) { kn.readerHistory = []; openCardReader(cBtn.dataset.knOpenCard, { pushHistory: false }); return; }
       const aBtn = e.target.closest('[data-kn-open-adr]');
@@ -1282,6 +1462,12 @@
     });
 
     // 設定彈窗
+    const linksBox = $('knLinksBox');
+    if (linksBox) {
+      linksBox.addEventListener('click', (e) => {
+        if (e.target.closest('[data-kn-links-detect]')) detectProjectLinks({ force: true });
+      });
+    }
     $('knSettingsClose').addEventListener('click', () => $('knSettingsDialog').close());
     $('knSettingsCancel').addEventListener('click', () => $('knSettingsDialog').close());
     $('knSettingsForm').addEventListener('submit', async (e) => {
@@ -1686,6 +1872,11 @@
     const syncGroup = (gk) => {
       if (gk && gk !== kn.lastGroupKey) {
         kn.lastGroupKey = gk;
+        kn.links = { repoRoot: '', status: 'none', entry: null, error: '', cwd: '' };
+        refreshProjectLinks().then(() => {
+          // 抽屜開著（知識卡／ADR）時切到新專案：更新偵測狀態列
+          if (kn.activeTab) ensureProjectLinks();
+        });
         loadAdrs({ force: true });
         loadConcepts({ force: true });
       }
@@ -1705,6 +1896,7 @@
     },
     buildExtraLoadedBlocks,
     renderExploreDetail,
+    ensureProjectLinks,
   };
 
   if (window.SMBridge) init();

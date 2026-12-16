@@ -654,9 +654,11 @@
     <div class="kn-form-body">
       <label class="nd-label" for="knVaultInput">Obsidian Vault 路徑（含 Concepts/、Interactive/、Maps/）</label>
       <input type="text" id="knVaultInput" class="nd-cwd" placeholder="例如 C:\Users\Bumble.Chuang\Notes">
-      <label class="nd-label" for="knAdrInput">目前專案的 ADR 目錄覆寫（留空則自動偵測 docs/03_architect_decision、docs/adr）</label>
+      <label class="nd-label" for="knAdrInput">目前專案的 ADR 目錄覆寫（留空則使用 AI 偵測結果，再退回 docs/03_architect_decision、docs/adr）</label>
       <div id="knAdrRepoHint" class="muted kn-hint"></div>
       <input type="text" id="knAdrInput" class="nd-cwd" placeholder="例如 docs/03_architect_decision 或絕對路徑">
+      <div class="nd-label" id="knLinksLabel">此專案的關聯資料夾（AI 偵測後記住，同一專案下次開 session 不再重跑；手動填的 ADR 覆寫優先）</div>
+      <div id="knLinksBox" class="kn-links-box" role="group" aria-labelledby="knLinksLabel"></div>
       <label class="nd-label" for="knPasteModeSelect">拖曳／貼入知識卡到終端機的預設模式</label>
       <select id="knPasteModeSelect" class="nd-cwd">
         <option value="compact">精簡脈絡模式（自動過濾白話類比、自測題與待釐清，最省 Token）</option>

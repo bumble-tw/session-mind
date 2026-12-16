@@ -3694,3 +3694,40 @@ fieldset.skill-samples { border: 1px solid var(--line); border-radius: 8px; padd
   cursor: pointer;
 }
 .kn-check input { margin-top: 2px; }
+
+/* ---- 專案關聯資料夾（AI 偵測）：狀態列、專案筆記區塊、設定視窗 ---- */
+.kn-links-banner,
+.kn-section-label { grid-column: 1 / -1; }
+.kn-links-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel2);
+}
+.kn-links-banner.is-error { color: var(--text); border-color: color-mix(in srgb, #d9534f 55%, var(--line)); }
+.kn-links-banner .mini { margin-left: auto; }
+.kn-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 2px 2px 0;
+}
+.kn-chip.is-project {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+}
+.kn-links-box { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.kn-links-row { display: flex; gap: 8px; font-size: 12px; align-items: baseline; flex-wrap: wrap; }
+.kn-links-k { min-width: 64px; color: var(--muted); }
+.kn-links-v { display: flex; flex-wrap: wrap; gap: 4px; }
+.kn-links-v code { font-size: 11px; word-break: break-all; }
+.concl-kind.is-skill.is-project { color: var(--accent); }

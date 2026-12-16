@@ -16,6 +16,7 @@ const terminal = require('./lib/terminal');
 const { coldCheck, coldMessage, precompactMessage, postCompactMessage, compactThresholdOf, postCompactTurnOf, PRECOMPACT_WARN_RATIO } = require('./lib/cost-guard');
 const annotations = require('./lib/annotations');
 const skills = require('./lib/skills');
+const projectLinks = require('./lib/project-links');
 const skillDraft = require('./lib/skill-draft');
 const agySkills = require('./lib/agy-skills');
 const wsl = require('./lib/wsl');
@@ -1748,13 +1749,20 @@ async function handleAction(req, res, action, key) {
       if (!turnId || !ID_RE.test(turnId)) throw Object.assign(new Error('節點 id 不正確'), { code: 400 });
       const name = String((body && body.skill) || '').trim();
       const unlink = !!(body && body.unlink);
-      const { a } = await buildGroup(key, { includePayload: false });
+      const built = await buildGroup(key, { includePayload: false });
+      const a = built.a;
       const t = (Array.isArray(a.out) ? a.out : []).find(x => x.id === turnId);
       if (!t || !(t.kind === 'prompt' || t.kind === 'command' || t.kind === 'compact')) {
         throw Object.assign(new Error('只能把技能套用到對話回合節點'), { code: 400 });
       }
       // 解除時不要求 skill 仍存在（可能已被刪除或改名）
-      if (!unlink && !skills.get(name)) throw Object.assign(new Error(`找不到技能「${name}」`), { code: 404 });
+      if (!unlink) {
+        const latest = built.sts && built.sts[0];
+        const gCwd = built.cwd || (a.latest && a.latest.launchCwd) || (latest && latest.launchCwd) || '';
+        const gWd = built.wslDistro || (latest && latest.file ? wsl.detectWslDistroFromPath(latest.file) : '');
+        const ctx = await projectSkillCtx(gCwd, gWd);
+        if (!skills.get(name, ctx.dirs, ctx)) throw Object.assign(new Error(`找不到技能「${name}」`), { code: 404 });
+      }
       const r = annotations.setSkillLink(turnId, name, { unlink, groupKey: key });
       groupPayloadCache.delete(key);
       notifyGroupStreams(key);
@@ -2254,6 +2262,20 @@ const knowledgeRouter = createKnowledgeRouter({
   ID_RE,
 });
 
+// 專案技能資料夾：<repo>/.claude/skills（Claude Code 原生）＋ project-links 偵測到的技能資料夾
+async function projectSkillCtx(cwd, wslDistro = '') {
+  if (!cwd) return { dirs: [], repoRoot: '' };
+  try {
+    const { repoRoot, entry } = await projectLinks.lookup(cwd, { wslDistro });
+    if (!repoRoot) return { dirs: [], repoRoot: '' };
+    const dirs = [path.join(repoRoot, '.claude', 'skills'), ...((entry && entry.skillsDirs) || [])];
+    const seen = new Set();
+    return { repoRoot, dirs: dirs.filter(d => { const k = path.resolve(d).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }) };
+  } catch {
+    return { dirs: [], repoRoot: '' };
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   // 所有請求（含唯讀 GET、SSE、靜態檔）先驗 Host，防 DNS rebinding 讀走對話內容
   if (!isLocalHost(req)) return json(res, 403, { error: 'forbidden host' });
@@ -2271,9 +2293,11 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/skills') {
       if (!isLocalOrigin(req, false)) return json(res, 403, { error: 'forbidden' });
       // 附上技能來源（由「存成技能」建立者），供技能卡跳回原節點
+      const ctx = await projectSkillCtx(url.searchParams.get('cwd') || '', url.searchParams.get('wslDistro') || '');
       return json(res, 200, {
         dir: skills.personalDir(),
-        skills: skills.list().map(s => ({ ...s, source: skillDraft.sourceOf(s.name) })),
+        projectDirs: ctx.dirs.filter(d => fs.existsSync(d)),
+        skills: skills.list(ctx.dirs, ctx).map(s => ({ ...s, source: skillDraft.sourceOf(s.name) })),
         agy: agySkills.status(),
       });
     }
@@ -2281,7 +2305,8 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/skills/content') {
       // agy 尚未連結 skill 目錄時，接續會把 SKILL.md 本文嵌入貼上的文字
       if (!isLocalOrigin(req, false)) return json(res, 403, { error: 'forbidden' });
-      const s = skills.get(url.searchParams.get('name') || '');
+      const ctx = await projectSkillCtx(url.searchParams.get('cwd') || '', url.searchParams.get('wslDistro') || '');
+      const s = skills.get(url.searchParams.get('name') || '', ctx.dirs, ctx);
       if (!s) return json(res, 404, { error: 'skill not found' });
       return json(res, 200, { name: s.name, description: s.description, hasFiles: s.hasFiles, body: s.body });
     }

@@ -5410,18 +5410,27 @@ function onDrawerTabClick(tab) {
 }
 
 // ---------- 技能（Claude Code Skill）：唯讀列出 ~/.claude/skills，拉 Path 套用到對話節點 ----------
-const skillState = { list: [], byName: new Map(), loaded: false, loading: null, at: 0, dir: '', agy: null };
+const skillState = { list: [], byName: new Map(), loaded: false, loading: null, at: 0, dir: '', agy: null, cwd: '', projectDirs: [] };
+function skillCtxQuery() {
+  const cwd = (state.tree && state.tree.cwd) || (state.current && state.current.cwd) || '';
+  const wd = (state.tree && state.tree.wslDistro) || (state.current && state.current.wslDistro) || '';
+  return { cwd, qs: cwd ? `?cwd=${encodeURIComponent(cwd)}&wslDistro=${encodeURIComponent(wd)}` : '' };
+}
 async function loadSkills({ force = false } = {}) {
   if (skillState.loading) return skillState.loading;
-  if (!force && skillState.loaded && Date.now() - skillState.at < 5000) return skillState.list;
+  const ctx = skillCtxQuery();
+  if (!force && skillState.loaded && skillState.cwd === ctx.cwd && Date.now() - skillState.at < 5000) return skillState.list;
   skillState.loading = (async () => {
     try {
-      const r = await fetch('/api/skills', { cache: 'no-store' });
+      // 帶上目前對話的工作目錄：一併列出專案技能（<repo>/.claude/skills 與 AI 偵測到的技能資料夾）
+      const r = await fetch('/api/skills' + ctx.qs, { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
       skillState.list = Array.isArray(d.skills) ? d.skills : [];
       skillState.byName = new Map(skillState.list.map(s => [s.name, s]));
       skillState.dir = d.dir || '';
+      skillState.projectDirs = Array.isArray(d.projectDirs) ? d.projectDirs : [];
+      skillState.cwd = ctx.cwd;
       skillState.agy = d.agy || null;
       skillState.loaded = true;
       skillState.at = Date.now();
@@ -5520,12 +5529,18 @@ async function buildSkillPrompt(names, { engine } = {}) {
   if (missing.length) toast(`找不到技能：${missing.map(n => '/' + n).join('、')}（可能已刪除或改名），已略過`, 4200);
   if (!known.length) return '';
   if (src !== 'agy') {
-    const forks = known.filter(n => skillState.byName.get(n).fork);
+    // 個人技能與 <repo>/.claude/skills 的專案技能，Claude 可直接以 /名稱 呼叫；
+    // AI 偵測到的其他技能資料夾 Claude 不會自動載入，改嵌入 SKILL.md 本文
+    const slash = known.filter(n => skillState.byName.get(n).native !== false);
+    const embed = known.filter(n => skillState.byName.get(n).native === false);
+    const forks = slash.filter(n => skillState.byName.get(n).fork);
     if (forks.length > 1) toast(`${forks.map(n => '/' + n).join('、')} 都是分支子代理技能，Claude 只會載入第一個`, 4600);
-    const ordered = known.filter(n => !skillState.byName.get(n).fork).concat(forks);
-    return ordered.map(n => '/' + n).join(' ') + ' ';
+    const ordered = slash.filter(n => !skillState.byName.get(n).fork).concat(forks);
+    const head = ordered.length ? ordered.map(n => '/' + n).join(' ') + ' ' : '';
+    return head + (embed.length ? await embedSkillBodies(embed) : '');
   }
-  if (skillState.agy && skillState.agy.linked) {
+  const projectOnly = known.filter(n => skillState.byName.get(n).scope === 'project');
+  if (skillState.agy && skillState.agy.linked && !projectOnly.length) {
     // 已讓 agy 讀取 ~/.claude/skills：以名稱點名並附上路徑（agy 可依描述載入，也能直接讀檔與附件）
     const sep = skillState.dir.includes('\\') ? '\\' : '/';
     const lines = known.map(n => `- ${n}（${skillState.dir}${sep}${n}${sep}SKILL.md）`);
@@ -5534,9 +5549,15 @@ async function buildSkillPrompt(names, { engine } = {}) {
       : '請套用以下技能完成這次的需求：';
     return `${head}\n${lines.join('\n')}\n\n`;
   }
+  return embedSkillBodies(known);
+}
+
+// 以文字嵌入 SKILL.md 本文（agy 未連結技能目錄，或 Claude 無法以 /名稱 呼叫的專案技能）
+async function embedSkillBodies(known) {
+  const qs = skillCtxQuery().qs.replace(/^\?/, '&');
   const bodies = await Promise.all(known.map(async (n) => {
     try {
-      const r = await fetch(`/api/skills/content?name=${encodeURIComponent(n)}`, { cache: 'no-store' });
+      const r = await fetch(`/api/skills/content?name=${encodeURIComponent(n)}${qs}`, { cache: 'no-store' });
       return r.ok ? await r.json() : null;
     } catch { return null; }
   }));
@@ -5566,7 +5587,7 @@ function renderConclDrawer() {
   const isKnowledge = box.classList.contains('tab-knowledge');
   const sig = (state.current ? state.current.key : '') + '|' + drawerTab + '|' + state.selected + '|' + conclOpen + '|' + (isKnowledge ? 1 : 0) + '|'
     + concls.map(t => `${t.id}:${turnDisplayTitle(t.id, '')}:${conclLinksOf(t).length}:${colorOf(t.id)}`).join('|') + '#'
-    + (isSkill ? `${skillState.loaded ? 1 : 0}:` + skillsList.map(s => `${s.name}:${skillUsageCount(s.name)}:${skillUsedCount(s.name)}:${s.mtimeMs}`).join('|') : skillsList.length);
+    + (isSkill ? `${skillState.loaded ? 1 : 0}:` + skillsList.map(s => `${s.name}:${s.scope || ''}:${skillUsageCount(s.name)}:${skillUsedCount(s.name)}:${s.mtimeMs}`).join('|') : skillsList.length);
   if (sig === lastConclSig) return;
   lastConclSig = sig;
   box.classList.toggle('open', conclOpen || isKnowledge);
@@ -5610,6 +5631,7 @@ function renderConclDrawer() {
     if (s.fork) notes.push('以分支子代理執行（context: fork），組合時會排在最後');
     if (!s.modelInvocable) notes.push('只能手動呼叫（Claude 不會自動觸發）');
     if (s.hasFiles) notes.push('含附件檔');
+    if (s.scope === 'project') notes.push(s.native ? '專案技能（.claude/skills）' : `專案技能（AI 偵測的資料夾：${s.skillsDir || ''}；接續時以文字嵌入）`);
     const usedN = skillUsedCount(s.name);
     if (usedN) notes.push(`此對話中實際使用過 ${usedN} 次`);
     if (s.source) notes.push(s.source.groupKey === (state.current && state.current.key) ? '點擊可跳回來源節點' : '由其他對話存成');
@@ -5618,7 +5640,7 @@ function renderConclDrawer() {
     const tab = clone ? ' tabindex="-1"' : '';
     return `<div class="concl-card skill-card${edgeOf(i)}${clone ? ' is-clone' : ''}" data-skill-name="${esc(s.name)}"${cloneAttr}>
           <button type="button" class="concl-go" data-skill-info="${esc(s.name)}" title="${esc(tip)}"${tab}>
-            <span class="concl-kind is-skill" aria-hidden="true">${ico('zap', 'ico-xs')}</span>
+            <span class="concl-kind is-skill${s.scope === 'project' ? ' is-project' : ''}" aria-hidden="true">${ico(s.scope === 'project' ? 'folder' : 'zap', 'ico-xs')}</span>
             <span class="concl-lbl">${esc(s.name)}</span>
             ${used ? `<span class="concl-links" title="此對話中已套用到 ${used} 個節點">${ico('link', 'ico-xs')}${used}</span>` : ''}
           </button>
@@ -5758,6 +5780,9 @@ async function toggleConclusion(id, force) {
 
 $('conclToggle').addEventListener('click', () => { if (window.SMKnowledge) window.SMKnowledge.deactivate(); onDrawerTabClick('concl'); });
 $('skillToggle').addEventListener('click', () => { if (window.SMKnowledge) window.SMKnowledge.deactivate(); onDrawerTabClick('skill'); });
+// 換專案（專案技能可能不同）或專案關聯資料夾偵測完成時，重新載入技能清單
+document.addEventListener('sm:project-links-change', () => { if (skillState.loaded) loadSkills({ force: true }); });
+document.addEventListener('sm:group-change', () => { if (skillState.loaded) loadSkills({ force: true }); });
 loadSkills();
 $('conclList').addEventListener('click', (e) => {
   const off = e.target.closest('[data-concl-off]');
