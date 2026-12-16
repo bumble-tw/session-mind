@@ -158,6 +158,7 @@
         <div id="knListMore" class="kn-list-more muted hidden" role="status"></div>
       </div>
     </section>
+    <div id="comparePickHint" class="compare-pick-hint hidden" role="status" aria-live="polite">點選畫布上要並排比較的節點 · <kbd>Esc</kbd> 取消</div>
     <div id="empty" class="empty">選擇左側的對話，或按「新對話」啟動終端機。</div>
     <div id="newSessionOverlay" class="new-session-overlay hidden" role="status" aria-live="polite">
       <div class="nso-card">
@@ -292,11 +293,26 @@
     </div>
   </section>
 
+  <aside id="compare" class="compare hidden" aria-label="並排比較的節點內容">
+    <div class="detail-head compare-head">
+      <span class="compare-badge" aria-hidden="true">比較</span>
+      <span id="compareTitle" class="compare-title"></span>
+      <button type="button" id="compareSwapBtn" class="icon-btn icon-btn-sm" title="左右對調：把這個節點換到右欄（可編輯），右欄節點換到這裡" aria-label="左右對調"></button>
+      <button type="button" id="compareCloseBtn" class="icon-btn icon-btn-sm" title="關閉比較窗（右欄保持開啟）" aria-label="關閉比較窗"></button>
+    </div>
+    <div id="compareBody" class="detail-body compare-body"></div>
+    <div class="detail-status compare-status">
+      <span id="compareKind" class="pill"></span>
+      <span id="compareTime" class="muted detail-time"></span>
+    </div>
+  </aside>
+
   <aside id="detail" class="detail hidden" aria-label="節點內容詳情">
     <div id="detailResizer" class="resizer" title="拖拉調整寬度（雙擊恢復預設）"></div>
     <div id="detailHead" class="detail-head">
       <input id="annTitle" class="ann-title" aria-label="節點自訂名稱" placeholder="為這個節點命名…" maxlength="200" spellcheck="false">
       <span id="detailHeadLabel" class="detail-head-label"></span>
+      <button type="button" id="detailCompareBtn" class="icon-btn icon-btn-sm detail-compare-btn" title="並排比較：再點畫布上另一個節點，覆蓋畫布並排顯示（快捷：右欄開啟時 Ctrl＋點節點；比較中再按一次可換節點）" aria-label="並排比較另一個節點" aria-pressed="false"></button>
       <button type="button" id="detailMoreBtn" class="icon-btn icon-btn-sm detail-more-btn" title="節點動作：AI 整理、開新分支、標籤、備註、刪除" aria-label="節點動作選單" aria-haspopup="menu" aria-expanded="false" aria-controls="detailMoreMenu">
         <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
       </button>

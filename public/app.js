@@ -58,6 +58,8 @@ function setTreeData(tree) {
     for (const t of tree.turns) state.turnById.set(t.id, t);
   }
 }
+// 並排比較窗狀態（右欄左側的唯讀節點檢視；邏輯見「並排比較窗」段落）
+const compareState = { id: null, picking: false, seq: 0, sig: '', full: false, stale: false };
 const findTurn = (id) => (id ? state.turnById.get(id) || null : null);
 
 const elCanvas = $('canvas');
@@ -341,6 +343,7 @@ $('drawerBackdrop').addEventListener('click', closeAllDrawers);
 NARROW_MQ.addEventListener('change', (ev) => {
   if (ev.matches) {
     // 進入窄螢幕：收合側欄與詳情抽屜，把空間完整留給心智圖與終端機
+    closeCompare();
     $('side').classList.add('hidden');
     $('detail').classList.add('hidden');
   } else {
@@ -2067,6 +2070,7 @@ function renderTree() {
       state.tagFilter && !tagOff ? 'tagon' : '',
       isRunning ? 'running' : '',
       state.selected === n.id ? 'sel' : '',
+      compareState.id === n.id ? 'cmp' : '',
     ].filter(Boolean).join(' ');
 
     const ann = n.ann || null;
@@ -3405,6 +3409,13 @@ $('nodes').addEventListener('click', (e) => {
   }
   if (act && act.dataset.act === 'diff-expand') { e.stopPropagation(); openDiffModal(id); return; }
   if (act && act.dataset.act === 'diff-copy') { e.stopPropagation(); copyDiffContent(id); return; }
+  // 並排比較：挑選模式中，或右欄開啟時 Ctrl／⌘＋點節點 → 在右欄左側並排顯示，不切換右欄
+  if ((compareState.picking || e.ctrlKey || e.metaKey) && compareAvailable()) {
+    e.stopPropagation();
+    if (id === state.selected) { toast('這個節點已經在右欄了，請點另一個節點', 2200); return; }
+    openCompare(id);
+    return;
+  }
   selectTurn(id);
   // 若這個葉節點已經有開啟中的終端機分頁，直接切換過去；不自動啟動新 CLI 子程序
   const turn = findTurn(id);
@@ -3767,7 +3778,13 @@ async function selectTurn(id, { ensure = true, keepEdgeJump = false } = {}) {
     state.edgeJump = { key: null, originId: null, targetId: null };
   }
   $('annot').classList.remove('hidden');
+  const prevSelected = state.selected;
   const el = highlightNode(id);
+  // 右欄改看比較窗中的節點時，兩邊對調（比較窗改顯示原本右欄的節點）
+  if (compareState.id && compareState.id === id) {
+    if (prevSelected && prevSelected !== id && !$('detail').classList.contains('hidden')) openCompare(prevSelected);
+    else closeCompare();
+  }
   if (isNarrow()) $('side').classList.add('hidden');
   $('detail').classList.remove('hidden');
   syncDrawerBackdrop();
@@ -4196,6 +4213,7 @@ function sideCardTreeSig(t) {
   return `l:${t.id}:${loadedSummariesFor(t.id).join(',')}:${skillsOfTurn(t).join(',')}:${(t.skillsUsed || []).join(',')}`;
 }
 function refreshDetailIfLive() {
+  refreshCompareIfLive();
   if ($('detail').classList.contains('hidden') || !state.selected) return;
   const t = findTurn(state.selected);
   if (!t) return;
@@ -4505,6 +4523,7 @@ $('tagFilter').addEventListener('change', () => { state.tagFilter = $('tagFilter
 loadTags();
 
 function closeDetail() {
+  closeCompare();
   setDetailMoreOpen(false);
   if (state.selected) state.lastDetailId = state.selected;
   if (annState.dirty) saveAnnot();
@@ -4534,16 +4553,230 @@ document.addEventListener('keydown', (e) => {
   // 焦點在終端機或 modal dialog 裡時，不要把 Esc 吃掉（終端機裡的 Claude Code 需要 Esc）
   if (e.key === 'Escape' && !e.target.closest('#termPanel, dialog, .rename-input') && !document.querySelector('dialog[open]')) {
     if (isNarrow() && !$('side').classList.contains('hidden')) setSideOpen(false);
+    else if (compareState.picking) setComparePicking(false);
+    else if (compareState.id) closeCompare();
     else closeDetail();
   }
+});
+
+// ---------- 並排比較窗（右欄左側的唯讀節點檢視） ----------
+// 進入方式：右欄標題列的「並排比較」鈕 → 再點畫布節點；或右欄開啟時 Ctrl／⌘＋點節點。
+// 關閉右欄會一起關閉；只關比較窗時右欄保持開啟。一般點擊比較中的節點（或按 ⇄）會左右對調。
+function compareAvailable() {
+  return !isNarrow() && !!state.current && !$('detail').classList.contains('hidden');
+}
+function setComparePicking(on) {
+  compareState.picking = !!on && compareAvailable();
+  $('canvas').classList.toggle('compare-picking', compareState.picking);
+  $('comparePickHint').classList.toggle('hidden', !compareState.picking);
+  $('detailCompareBtn').setAttribute('aria-pressed', String(compareState.picking || !!compareState.id));
+}
+function markCompareNode() {
+  document.querySelectorAll('.node.cmp').forEach(el => {
+    if (el.dataset.id === compareState.id) return;
+    el.classList.remove('cmp');
+    const rec = nodeDomCache.get(el.dataset.id);
+    if (rec) rec.cls = el.className;
+  });
+  if (!compareState.id) return;
+  const rec = nodeDomCache.get(compareState.id);
+  const el = (rec && rec.el) || document.querySelector(`.node[data-id="${CSS.escape(compareState.id)}"]`);
+  if (el) {
+    el.classList.add('cmp');
+    if (rec) rec.cls = el.className;
+  }
+}
+function openCompare(id) {
+  if (!id || !compareAvailable()) return;
+  setComparePicking(false);
+  compareState.id = id;
+  compareState.sig = '';
+  compareState.full = false;
+  compareState.stale = false;
+  $('compare').classList.remove('hidden');
+  for (const r of resizers) r.restore();
+  $('detailCompareBtn').setAttribute('aria-pressed', 'true');
+  $('compareTitle').textContent = turnDisplayTitle(id, id === 'root' ? '起點' : '');
+  $('compareTitle').title = $('compareTitle').textContent;
+  $('compareKind').innerHTML = '';
+  $('compareTime').textContent = '';
+  markCompareNode();
+  $('compareBody').innerHTML = '<div class="muted">載入中…</div>';
+  $('compareBody').scrollTop = 0;
+  loadCompare(id);
+}
+function closeCompare() {
+  const had = !!compareState.id || compareState.picking;
+  compareState.id = null;
+  compareState.sig = '';
+  compareState.full = false;
+  compareState.stale = false;
+  compareState.seq++;
+  setComparePicking(false);
+  if (!had) return;
+  $('compare').classList.add('hidden');
+  $('compareBody').innerHTML = '';
+  markCompareNode();
+  for (const r of resizers) r.restore();
+}
+function compareTreeSig(t) {
+  return t ? `${sideCardTreeSig(t)}|${(t.text || '').length}|${t.running ? 1 : 0}|${t.tools || 0}` : '';
+}
+// 跟著畫布輪詢：比較中的節點若被刪除就關窗；內容有變（仍在跑、摘要生成完）就重新載入
+function refreshCompareIfLive() {
+  if (!compareState.id) return;
+  if (!compareAvailable()) { closeCompare(); return; }
+  if (compareState.id === 'root') return;
+  const t = findTurn(compareState.id);
+  if (!t) {
+    // 節點已被刪除：比較窗保留到使用者自己關閉，只加註提示
+    if (!compareState.stale) {
+      compareState.stale = true;
+      $('compareBody').insertAdjacentHTML('afterbegin', `<div class="compare-stale" role="status">${ico('alert-triangle', 'ico-xs')}<span>這個節點已從畫布移除，以下為移除前的內容</span></div>`);
+    }
+    return;
+  }
+  const sig = compareTreeSig(t);
+  if (sig === compareState.sig) return;
+  loadCompare(compareState.id, { keepScroll: true });
+}
+async function loadCompare(id, { keepScroll = false } = {}) {
+  if (!state.current) return;
+  const seq = ++compareState.seq;
+  const groupKey = state.current.key;
+  compareState.sig = compareTreeSig(findTurn(id));
+  let d;
+  try {
+    const r = await fetch(groupUrl('turn') + `?id=${encodeURIComponent(id)}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    d = await r.json();
+  } catch (err) {
+    if (seq === compareState.seq) $('compareBody').innerHTML = `<div class="muted">載入失敗：${esc(err.message || err)}</div>`;
+    return;
+  }
+  // 全文：與右欄相同，按需向後端重新讀取原始紀錄（不留快取）；失敗時退回精簡版
+  if (compareState.full && d.truncated) {
+    try {
+      const fr = await fetch(groupUrl('turn') + `?id=${encodeURIComponent(id)}&full=1`);
+      if (!fr.ok) throw new Error(`HTTP ${fr.status}`);
+      d = { ...(await fr.json()), truncated: true, full: true };
+    } catch (err) {
+      compareState.full = false;
+      toast(`載入全文失敗：${err.message || err}`, 3200);
+    }
+  }
+  if (seq !== compareState.seq || compareState.id !== id || !state.current || state.current.key !== groupKey) return;
+  const body = $('compareBody');
+  const prevScroll = body.scrollTop;
+  $('compareKind').innerHTML = `${nodeTypeIcon(d.kind, d.artifactType)}<span>${esc(compareKindLabel(d))}</span>`;
+  $('compareTime').textContent = fmtTime(d.ts);
+  $('compareTitle').textContent = turnDisplayTitle(id, d.kind === 'root' ? '起點' : (d.title || d.text || ''));
+  $('compareTitle').title = $('compareTitle').textContent;
+  body.innerHTML = renderCompareHtml(d);
+  if (d.kind === 'artifact' && d.artifactType !== 'html' && d.exists) {
+    fetch(artifactUrl(d.id, 'json', { mtimeMs: d.mtimeMs }))
+      .then(res => res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`)))
+      .then(data => {
+        const box = body.querySelector('[data-cmp-md]');
+        if (box && seq === compareState.seq) box.innerHTML = md(data.content || '');
+      })
+      .catch(() => {
+        const box = body.querySelector('[data-cmp-md]');
+        if (box) box.innerHTML = '<div class="muted">讀取 Markdown 內容失敗</div>';
+      });
+  }
+  body.scrollTop = keepScroll ? prevScroll : 0;
+}
+function compareKindLabel(d) {
+  if (d.kind === 'subagent') return d.subagentType ? `子代理 · ${d.subagentType}` : '子代理';
+  if (d.kind === 'diagram') return `Archify · ${d.diagramTypeLabel || '說明圖'}`;
+  if (d.kind === 'artifact') return d.artifactType === 'html' ? 'HTML 文件 / 信件' : 'Markdown 文件';
+  if (d.kind === 'summary') return `AI 摘要 · ${d.summarySource === 'agy' ? 'agy' : 'Claude'}`;
+  if (d.kind === 'diff') return `Git Diff · ${d.refLabel || 'HEAD'}`;
+  if (d.kind === 'explore') return `名詞探索 · ${d.exploreTerm || d.text || ''}`;
+  return ({ prompt: '提問', command: '指令', compact: '壓縮', root: '起點' }[d.kind] || d.kind);
+}
+function renderCompareHtml(d) {
+  if (d.kind === 'explore') return `<div class="md">${md(d.exploreExplanation || d.exploreSummary || '')}</div>`;
+  if (d.kind === 'summary') {
+    if (d.summaryStatus === 'generating') return '<div class="muted">AI 摘要生成中…</div>';
+    if (d.summaryStatus === 'error') return `<div class="detail-diag-missing">${ico('alert-triangle', 'ico')}<div>${esc(d.summaryError || 'AI 摘要生成失敗')}</div></div>`;
+    return `<div class="sum-detail-card"><div class="sum-detail-title">${esc(d.title || 'AI 摘要')}</div>${renderSummaryCardItems(Array.isArray(d.summaryItems) ? d.summaryItems : [], d.summaryLayout)}</div>`;
+  }
+  if (d.kind === 'diff') {
+    return `<div class="detail-diagram detail-diff"><div class="detail-diag-bar">
+      <span class="diff-badge">DIFF</span><span class="diff-ref-chip">${esc(d.refLabel || 'HEAD')}</span>
+      <span class="diff-stat-mini"><span class="add">+${d.totalAdditions || 0}</span><span class="del">-${d.totalDeletions || 0}</span></span>
+      <div class="detail-diag-acts"><button type="button" class="mini primary-soft btn-ico" data-cmp-diff-expand="${esc(d.id)}">${ico('maximize-2', 'ico-xs')}<span>全螢幕檢視</span></button></div>
+    </div>${(d.paths || []).length ? `<ul class="compare-paths">${d.paths.map(p => `<li><code>${esc(p)}</code></li>`).join('')}</ul>` : ''}</div>`;
+  }
+  if (d.kind === 'diagram' || d.kind === 'artifact') {
+    const pathText = d.displayPath || d.filePath || '';
+    if (!d.exists) return `<div class="detail-diag-missing">${ico('alert-circle', 'ico')}<div>找不到這個檔案（可能已被移動或刪除）</div>${d.filePath ? `<code>${esc(d.filePath)}</code>` : ''}</div>`;
+    const bar = `<div class="detail-diag-bar"><span class="detail-diag-path" title="${esc(d.filePath || pathText)}">${esc(pathText)}</span></div>`;
+    if (d.kind === 'artifact' && d.artifactType !== 'html') return `<div class="detail-diagram detail-artifact">${bar}<div class="detail-art-md md" data-cmp-md><div class="muted">載入 Markdown 內容中…</div></div></div>`;
+    const src = d.kind === 'diagram' ? diagramUrl(d.id, 'embed', { mtimeMs: d.mtimeMs }) : artifactUrl(d.id, 'embed', { mtimeMs: d.mtimeMs });
+    const sandbox = d.kind === 'diagram' ? 'allow-scripts allow-downloads allow-popups allow-forms allow-modals' : 'allow-popups';
+    return `<div class="detail-diagram${d.kind === 'artifact' ? ' detail-artifact' : ''}">${bar}
+      <div class="detail-diag-frame-wrap${d.kind === 'artifact' ? ' detail-art-frame-wrap' : ''}"><iframe class="diag-iframe" title="${esc(d.title || '預覽')}" src="${esc(src)}" sandbox="${sandbox}"></iframe></div></div>`;
+  }
+  const parts = [];
+  const imgs = (d.images || []).filter(src => /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(src))
+    .map(src => `<a href="${src}" target="_blank" rel="noopener noreferrer"><img src="${src}" alt="附加圖片"></a>`).join('');
+  if (d.kind !== 'root') parts.push(`<div class="msg user">${esc(d.text)}${imgs ? `<div class="imgs">${imgs}</div>` : ''}</div>`);
+  if (d.truncated) {
+    parts.push(`<div class="detail-diagrams-bar detail-full-bar${d.full ? ' is-full' : ''}">
+      <div class="detail-diagrams-label">${ico('file-text', 'ico-xs')}<span>${d.full ? '已顯示全文（含工具輸入與結果，按需讀取、不留快取）' : '部分內容已截斷（為控制記憶體，僅保留精簡版）'}</span>
+        <button type="button" class="mini btn-ico" data-cmp-full="${d.full ? 0 : 1}" title="${d.full ? '切回精簡版' : '從原始紀錄重新讀取這個節點的完整內容'}">${ico(d.full ? 'minimize-2' : 'maximize-2', 'ico-xs')}<span>${d.full ? '切回精簡' : '載入全文'}</span></button>
+      </div>
+    </div>`);
+  }
+  const items = Array.isArray(d.items) ? d.items : [];
+  if (items.length) parts.push(`<div class="detail-items">${detailBlocks(items).map(renderDetailBlockHtml).join('')}</div>`);
+  else if (d.kind !== 'root') parts.push('<div class="muted">（這個回合沒有回覆，或還在進行中）</div>');
+  return parts.join('');
+}
+$('detailCompareBtn').innerHTML = ico('columns-2', 'ico ico-sm');
+$('compareSwapBtn').innerHTML = ico('arrow-left-right', 'ico ico-sm');
+$('compareCloseBtn').innerHTML = ico('x', 'ico ico-sm');
+$('detailCompareBtn').addEventListener('click', () => {
+  if (compareState.picking) { setComparePicking(false); return; }
+  if (!compareAvailable()) return;
+  // 比較窗覆蓋著畫布時再按一次：收起比較窗、回到畫布重新挑選另一個節點
+  if (compareState.id) closeCompare();
+  setComparePicking(true);
+});
+$('compareCloseBtn').addEventListener('click', () => closeCompare());
+// selectTurn 偵測到選的是比較中的節點，會自動把原右欄節點換到比較窗
+$('compareSwapBtn').addEventListener('click', () => { if (compareState.id) selectTurn(compareState.id); });
+$('compareBody').addEventListener('click', (e) => {
+  const stepBtn = e.target.closest('[data-step-toggle]');
+  if (stepBtn) {
+    e.preventDefault();
+    const open = stepBtn.getAttribute('aria-expanded') !== 'true';
+    stepBtn.setAttribute('aria-expanded', String(open));
+    const list = stepBtn.closest('.proc-step') && stepBtn.closest('.proc-step').querySelector('.step-tools');
+    if (list) list.classList.toggle('hidden', !open);
+    return;
+  }
+  const fullBtn = e.target.closest('[data-cmp-full]');
+  if (fullBtn && compareState.id) {
+    compareState.full = fullBtn.dataset.cmpFull === '1';
+    fullBtn.disabled = true;
+    loadCompare(compareState.id, { keepScroll: !compareState.full });
+    return;
+  }
+  const diffBtn = e.target.closest('[data-cmp-diff-expand]');
+  if (diffBtn) openDiffModal(diffBtn.dataset.cmpDiffExpand);
 });
 
 // ---------- 左右面板拖拉寬度（桌機模式，窄螢幕自動交由抽屜 CSS 控制） ----------
 function makeResizable({ panel, handle, key, def, min, dir }) {
   const clamp = (w) => {
-    const otherId = panel === 'side' ? 'detail' : 'side';
-    const otherEl = $(otherId);
-    const otherW = otherEl.classList.contains('hidden') ? 0 : otherEl.offsetWidth;
+    const otherW = ['side', 'detail'].filter(x => x !== panel).reduce((sum, pid) => {
+      const otherEl = $(pid);
+      return sum + (otherEl && !otherEl.classList.contains('hidden') ? otherEl.offsetWidth : 0);
+    }, 0);
     const max = Math.max(min, window.innerWidth - otherW - 380);
     return Math.min(max, Math.max(min, Math.round(w)));
   };

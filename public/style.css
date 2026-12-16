@@ -2385,6 +2385,8 @@ dialog.new-dialog form { display: flex; flex-direction: column; gap: 9px; }
   }
   .resizer, #termWideBtn { display: none !important; }
   .legend { display: none; }
+  /* 窄螢幕右欄是抽屜，沒有空間並排：停用比較窗 */
+  .compare, .detail-compare-btn, .compare-pick-hint { display: none !important; }
 }
 
 @media (max-width: 760px) {
@@ -3731,3 +3733,58 @@ fieldset.skill-samples { border: 1px solid var(--line); border-radius: 8px; padd
 .kn-links-v { display: flex; flex-wrap: wrap; gap: 4px; }
 .kn-links-v code { font-size: 11px; word-break: break-all; }
 .concl-kind.is-skill.is-project { color: var(--accent); }
+
+/* ---- 並排比較窗：直接覆蓋整個畫布區塊（不擠壓畫布），緊貼右欄左側，直到使用者關閉 ---- */
+.compare {
+  grid-area: canvas; min-width: 0; min-height: 0; z-index: 20;
+  background: var(--panel); display: flex; flex-direction: column; position: relative;
+  border-right: 1px solid var(--line);
+}
+.compare-stale {
+  display: flex; align-items: center; gap: 6px; margin-bottom: 12px;
+  padding: 7px 10px; border-radius: 8px; font-size: 12.5px;
+  color: var(--err); background: var(--err-soft);
+}
+.compare.hidden { display: none; }
+.compare-head { gap: 4px; padding: 0 8px 0 12px; }
+.compare-badge {
+  flex: none; font-size: 11px; font-weight: 700; letter-spacing: .04em;
+  color: var(--b4, var(--accent)); border: 1.5px dashed currentColor;
+  border-radius: 999px; padding: 1px 8px;
+}
+.compare-title {
+  flex: 1; min-width: 0; padding: 4px 4px; font-size: 14px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.compare-body .detail-diag-frame-wrap { min-height: 420px; }
+.detail-compare-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+
+/* 畫布上被拿來比較的節點：虛線外框，與 .sel（右欄）區隔 */
+.node.cmp {
+  outline: 2px dashed var(--b4, var(--accent)); outline-offset: 3px;
+  z-index: 4;
+}
+.node.dim.cmp { opacity: 1; }
+
+/* 挑選模式：游標變十字，滑過節點即預覽虛線框 */
+.canvas.compare-picking .node { cursor: crosshair; }
+.canvas.compare-picking .node:not(.sel):hover {
+  outline: 2px dashed var(--b4, var(--accent)); outline-offset: 3px;
+}
+.compare-pick-hint {
+  position: absolute; bottom: 60px; left: 50%; transform: translateX(-50%); z-index: 20;
+  padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+  background: var(--text); color: var(--bg); box-shadow: var(--shadow-md);
+  pointer-events: none; white-space: nowrap;
+}
+.compare-pick-hint.hidden { display: none; }
+.compare-pick-hint kbd {
+  font: inherit; font-size: 11px; padding: 0 5px; border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--bg) 50%, transparent);
+}
+@media (forced-colors: active) {
+  .node.cmp { outline: 2px dashed Highlight; }
+}
+.compare-paths { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; }
+.compare-paths code { overflow-wrap: anywhere; }
+.compare-trunc { font-size: 12px; margin-bottom: 10px; }

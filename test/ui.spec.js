@@ -1626,9 +1626,9 @@ test('畫布操作集中於右下角 HUD；右欄單列命名＋「⋯」選單�
   const node = page.locator('#nodes .node', { hasText: '改用 CLI，Python' }).first();
   await node.click();
   await expect(page.locator('#detailHead #annTitle')).toBeVisible();
-  // 標題列：命名 → ⋯ → 收納右欄靠右；種類與時間在底部狀態列
+  // 標題列：命名 → 並排比較 → ⋯ → 收納右欄靠右；種類與時間在底部狀態列
   const headOrder = await page.locator('#detailHead').evaluate(el => [...el.children].filter(c => getComputedStyle(c).display !== 'none').map(c => c.id || c.className));
-  expect(headOrder).toEqual(['annTitle', 'detailMoreBtn', 'detail-toggle-slot']);
+  expect(headOrder).toEqual(['annTitle', 'detailCompareBtn', 'detailMoreBtn', 'detail-toggle-slot']);
   await expect(page.locator('#detailStatus #detailKind')).toContainText('提問');
   await expect(page.locator('#detailStatus #detailTime')).not.toBeEmpty();
   const statusBox = await page.locator('#detailStatus').boundingBox();
@@ -1968,6 +1968,103 @@ test('記到 Obsidian：右鍵「快速存成卡片」預填標題、Enter 直�
   const list = page.locator('#knList');
   await expect(list.locator('.kn-card')).toHaveCount(60);
   await expect(list.locator('.kn-list-cap')).toHaveText('顯示 60 / 61 筆，請用搜尋或篩選縮小範圍');
+
+  expect(errors).toEqual([]);
+});
+
+test('並排比較：右欄開啟時可挑選（按鈕或 Ctrl＋點）另一節點覆蓋畫布並排；可載入全文；關比較窗右欄保留，關右欄兩者一起關', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  await waitForDemoTree(page);
+
+  const detail = page.locator('#detail');
+  const compare = page.locator('#compare');
+  const canvasEl = page.locator('#canvas');
+  const nodeA = page.locator('#nodes .node', { hasText: '幫我設計一個待辦清單 app' });
+  const nodeB = page.locator('#nodes .node', { hasText: '改用 CLI，Python' });
+
+  await nodeA.click();
+  await expect(detail).not.toHaveClass(/\bhidden\b/);
+  await expect(compare).toHaveClass(/\bhidden\b/);
+
+  // 1. 按「並排比較」進入挑選模式 → 點另一節點 → 左側並排顯示，右欄內容不變
+  await page.locator('#detailCompareBtn').click();
+  await expect(canvasEl).toHaveClass(/\bcompare-picking\b/);
+  await expect(page.locator('#comparePickHint')).toBeVisible();
+  await nodeB.click();
+  await expect(canvasEl).not.toHaveClass(/\bcompare-picking\b/);
+  await expect(compare).not.toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#compareBody .msg.user')).toContainText('改用 CLI，Python');
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  await expect(nodeB).toHaveClass(/\bcmp\b/);
+  await expect(nodeA).toHaveClass(/\bsel\b/);
+  // 比較窗覆蓋整個畫布區塊（畫布本身不被擠壓），右緣緊貼右欄
+  const cBox = await compare.boundingBox();
+  const dBox = await detail.boundingBox();
+  const cvBox = await canvasEl.boundingBox();
+  expect(Math.abs(cBox.x - cvBox.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(cBox.width - cvBox.width)).toBeLessThanOrEqual(1);
+  expect(Math.abs(cBox.height - cvBox.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(cBox.x + cBox.width - dBox.x)).toBeLessThanOrEqual(2);
+
+  // 比較中再按「並排比較」→ 收起比較窗回畫布重新挑選
+  await page.locator('#detailCompareBtn').click();
+  await expect(compare).toHaveClass(/\bhidden\b/);
+  await expect(canvasEl).toHaveClass(/\bcompare-picking\b/);
+  await nodeB.click();
+  await expect(compare).not.toHaveClass(/\bhidden\b/);
+
+  // 2. 關閉比較窗 → 右欄保持開啟
+  await page.locator('#compareCloseBtn').click();
+  await expect(compare).toHaveClass(/\bhidden\b/);
+  await expect(detail).not.toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#nodes .node.cmp')).toHaveCount(0);
+
+  // 3. Ctrl＋點節點直接開比較；⇄ 對調左右
+  await nodeB.click({ modifiers: ['Control'] });
+  await expect(compare).not.toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  await page.locator('#compareSwapBtn').click();
+  await expect(page.locator('#detailBody .msg.user')).toContainText('改用 CLI，Python');
+  await expect(page.locator('#compareBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  await expect(nodeA).toHaveClass(/\bcmp\b/);
+  await expect(nodeB).toHaveClass(/\bsel\b/);
+
+  // 4. 關閉右欄 → 比較窗一起關閉
+  await page.locator('#closeDetail').click();
+  await expect(detail).toHaveClass(/\bhidden\b/);
+  await expect(compare).toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#nodes .node.cmp')).toHaveCount(0);
+
+  // 5. Esc 先取消挑選模式／先關比較窗，再按才關右欄
+  await nodeA.click();
+  await nodeB.click({ modifiers: ['Control'] });
+  await expect(compare).not.toHaveClass(/\bhidden\b/);
+  await page.locator('#compareTitle').click();
+  await page.keyboard.press('Escape');
+  await expect(compare).toHaveClass(/\bhidden\b/);
+  await expect(detail).not.toHaveClass(/\bhidden\b/);
+
+  // 6. 截斷節點：比較窗可「載入全文」並切回精簡（以攔截回應模擬截斷）
+  const turnRe = /\/api\/group\/.+\/turn\?/;
+  await page.route(turnRe, async (route) => {
+    const url = new URL(route.request().url());
+    const res = await route.fetch();
+    const body = await res.json();
+    if (url.searchParams.get('full') === '1') body.items = [...(body.items || []), { t: 'text', text: '全文才有的段落' }];
+    body.truncated = true;
+    await route.fulfill({ response: res, json: body });
+  });
+  await nodeB.click({ modifiers: ['Control'] });
+  await expect(page.locator('#compareBody [data-cmp-full]')).toHaveText('載入全文');
+  await expect(page.locator('#compareBody')).not.toContainText('全文才有的段落');
+  await page.locator('#compareBody [data-cmp-full]').click();
+  await expect(page.locator('#compareBody [data-cmp-full]')).toHaveText('切回精簡');
+  await expect(page.locator('#compareBody')).toContainText('全文才有的段落');
+  await page.locator('#compareBody [data-cmp-full]').click();
+  await expect(page.locator('#compareBody [data-cmp-full]')).toHaveText('載入全文');
+  await page.unroute(turnRe);
 
   expect(errors).toEqual([]);
 });
