@@ -110,6 +110,11 @@ const store = {
 };
 
 // Markdown：用 marked（GFM）轉換，再用 DOMPurify 消毒。
+// 對話內容不可帶入樣式、表單或 id/name（避免與對話框 id 如 #costConfirmOk 撞名、DOM clobbering）
+const PURIFY_CONFIG = {
+  FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select'],
+  FORBID_ATTR: ['id', 'name', 'style'],
+};
 if (window.DOMPurify) {
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     if (node.tagName === 'A') { node.setAttribute('target', '_blank'); node.setAttribute('rel', 'noopener noreferrer'); }
@@ -126,7 +131,7 @@ function md(src) {
   }
   let html;
   if (window.marked && window.DOMPurify) {
-    try { html = DOMPurify.sanitize(marked.parse(s, { gfm: true, breaks: true })); } catch { html = mdLite(s); }
+    try { html = DOMPurify.sanitize(marked.parse(s, { gfm: true, breaks: true }), PURIFY_CONFIG); } catch { html = mdLite(s); }
   } else {
     html = mdLite(s);
   }
@@ -150,10 +155,28 @@ function mdLite(src) {
 }
 
 let toastTimer;
-function toast(msg, ms = 3500) {
+// opts.actions：[{ label, onClick?, href? }]，在訊息後面附上可點的動作（例如「開啟」）；滑鼠停在上面時不會消失
+function toast(msg, ms = 3500, opts = {}) {
   let el = document.querySelector('.toast');
-  if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  if (!el) {
+    el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el);
+    el.addEventListener('pointerenter', () => clearTimeout(toastTimer));
+    el.addEventListener('pointerleave', () => { clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.style.display = 'none'; }, 1500); });
+  }
   el.textContent = msg;
+  const actions = (opts && Array.isArray(opts.actions)) ? opts.actions.filter(a => a && a.label) : [];
+  for (const a of actions) {
+    const btn = document.createElement(a.href ? 'a' : 'button');
+    btn.className = 'toast-act';
+    btn.textContent = a.label;
+    if (a.href) { btn.href = a.href; } else { btn.type = 'button'; }
+    btn.addEventListener('click', (e) => {
+      if (a.onClick) { if (!a.href) e.preventDefault(); a.onClick(e); }
+      clearTimeout(toastTimer);
+      el.style.display = 'none';
+    });
+    el.appendChild(btn);
+  }
   el.style.display = 'block';
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.style.display = 'none'; }, ms);
@@ -188,9 +211,16 @@ function artifactUrl(id, mode = 'embed', { mtimeMs = 0, bust = 0 } = {}) {
   if (bust) qs.set('r', String(bust));
   return `${groupUrl('artifact')}?${qs.toString()}`;
 }
+function diffUrl(id, mode = 'json', { refresh = false, bust = 0 } = {}) {
+  if (!state.current) return 'about:blank';
+  const qs = new URLSearchParams({ id, mode });
+  if (refresh) qs.set('refresh', '1');
+  if (bust) qs.set('r', String(bust));
+  return `${groupUrl('diff')}?${qs.toString()}`;
+}
 
 const MIN_CARDS_KEY = 'smind.minCards.v1';
-const isSideCardKind = (kind) => kind === 'summary' || kind === 'artifact' || kind === 'diagram';
+const isSideCardKind = (kind) => kind === 'summary' || kind === 'artifact' || kind === 'diagram' || kind === 'explore' || kind === 'diff';
 function loadMinCards() {
   try {
     const raw = JSON.parse(store.get(MIN_CARDS_KEY, '[]'));
@@ -1130,6 +1160,8 @@ function openGroup(g, { autoTerm = true } = {}) {
   const initSrc = g.wslDistro ? `${initBase} (WSL: ${g.wslDistro})` : initBase;
   $('sessSub').textContent = [initSrc, shortCwd(g.cwd)].filter(Boolean).join(' · ');
   connectGroupStream();
+  // 通知其他模組（knowledge.js）群組已切換，取代輪詢 state.current
+  document.dispatchEvent(new CustomEvent('sm:group-change', { detail: { key: g.key } }));
 }
 
 // ---------- 建立樹結構、分支語意著色與子樹摺疊 ----------
@@ -1146,6 +1178,7 @@ function buildHierarchy(turns) {
     if (node.kind === 'subagent') return 3;
     if (node.kind === 'artifact') return 4;
     if (node.kind === 'diagram') return 5;
+    if (node.kind === 'diff') return 6;
     return 0;
   };
   for (const n of byId.values()) {
@@ -1326,6 +1359,8 @@ function nodeTypeIcon(kind, extra = '') {
   if (kind === 'subagent') return ico('bot', 'ico-xs');
   if (kind === 'diagram') return ico('workflow', 'ico-xs');
   if (kind === 'summary') return ico('sparkles', 'ico-xs');
+  if (kind === 'explore') return ico('compass', 'ico-xs');
+  if (kind === 'diff') return ico('file-diff', 'ico-xs');
   if (kind === 'artifact') return ico(extra === 'html' ? 'mail' : 'file-text', 'ico-xs');
   return ico('message-square', 'ico-xs');
 }
@@ -1597,7 +1632,7 @@ function computeTreeVisualSig(tree, onlyActive, isMM) {
   const termActiveBusy = (termActiveId && state.activeTerm && state.activeTerm.busy) ? 1 : 0;
   const ghosts = getGhostTurnsForTree(tree);
   const ghostSig = ghosts.map(g => `${g.id}:${g.parent}:${g.ghostMode}:${g.ghostActive ? 1 : 0}:${g.ghostBusy ? 1 : 0}`).join(';');
-  const head = `${state.layout}|${onlyActive ? 1 : 0}|${state.tagFilter}|${tree.canBranch !== false ? 1 : 0}|${collapsedStr}|${isMM ? 1 : 0}|${theme}|${state.loadHoverSumId || ''}|${termActiveId}:${termActiveBusy}|${ghostSig}`;
+  const head = `${state.layout}|${onlyActive ? 1 : 0}|${state.tagFilter}|${tree.canBranch !== false ? 1 : 0}|${collapsedStr}|${isMM ? 1 : 0}|${theme}|${termActiveId}:${termActiveBusy}|${ghostSig}`;
   const parts = [head];
   for (const t of tree.turns) {
     if (onlyActive && !t.active) continue;
@@ -1614,8 +1649,11 @@ function computeTreeVisualSig(tree, onlyActive, isMM) {
     const sumPart = t.kind === 'summary'
       ? `${t.summaryStatus || ''}:${t.summaryLayout || ''}:${t.summarySource || ''}:${t.summaryError || ''}:${(t.summaryItems || []).map(x => `${x.icon}|${x.label}|${x.detail}`).join(';')}:${(t.summaryLinks || []).join(',')}`
       : '';
+    const diffPart = t.kind === 'diff'
+      ? `${t.diffOk ? 1 : 0}:${t.refLabel || ''}:${t.changedCount || 0}:${t.totalAdditions || 0}:${t.totalDeletions || 0}:${(t.paths || []).length}`
+      : '';
     const loadBadges = loadMap.get(t.id) ? loadMap.get(t.id).join(',') : '';
-    parts.push(`${t.id}\x1f${t.parent || ''}\x1f${t.kind}\x1f${t.active ? 1 : 0}\x1f${t.current ? 1 : 0}\x1f${t.forkedBranch ? 1 : 0}\x1f${t.errors ? 1 : 0}\x1f${t.interrupted ? 1 : 0}\x1f${t.tools || 0}\x1f${t.leaves.length}\x1f${isRunning}\x1f${t.subagentStatus || ''}\x1f${t.subagentType || ''}\x1f${isMin}\x1f${diagPart}\x1f${artPart}\x1f${sumPart}\x1f${loadBadges}\x1f${annTitle}\x1f${annTags}\x1f${t.ann && t.ann.pinned ? 1 : 0}\x1f${t.ann && t.ann.concl ? 'c' + (t.ann.concl.links || []).join(',') : ''}\x1f${t.text}`);
+    parts.push(`${t.id}\x1f${t.parent || ''}\x1f${t.kind}\x1f${t.active ? 1 : 0}\x1f${t.current ? 1 : 0}\x1f${t.forkedBranch ? 1 : 0}\x1f${t.errors ? 1 : 0}\x1f${t.interrupted ? 1 : 0}\x1f${t.tools || 0}\x1f${t.leaves.length}\x1f${isRunning}\x1f${t.subagentStatus || ''}\x1f${t.subagentType || ''}\x1f${isMin}\x1f${diagPart}\x1f${artPart}\x1f${sumPart}\x1f${diffPart}\x1f${loadBadges}\x1f${annTitle}\x1f${annTags}\x1f${t.ann && t.ann.pinned ? 1 : 0}\x1f${t.ann && t.ann.concl ? 'c' + (t.ann.concl.links || []).join(',') : ''}\x1f${t.text}`);
   }
   return parts.join('\x1e');
 }
@@ -1985,7 +2023,9 @@ function renderTree() {
     const isDiag = n.kind === 'diagram';
     const isArt = n.kind === 'artifact';
     const isSum = n.kind === 'summary';
-    const isSideCard = isDiag || isArt || isSum;
+    const isExp = n.kind === 'explore';
+    const isDiff = n.kind === 'diff';
+    const isSideCard = isDiag || isArt || isSum || isExp || isDiff;
     const isMin = isSideCard && state.minCards.has(n.id);
     const tagOff = !isGhost && state.tagFilter && !(n.ann && n.ann.tags.some(t => t.toLowerCase() === state.tagFilter.toLowerCase()));
     const isRunning = isGhost
@@ -1994,11 +2034,13 @@ function renderTree() {
         ? !!n.running
         : isSum
           ? n.summaryStatus === 'generating'
-          : n.leaves.some(id => tree.status[id] && tree.status[id].running);
+          : isExp
+            ? n.exploreStatus === 'pending'
+            : n.leaves.some(id => tree.status[id] && tree.status[id].running);
     const isTermActive = !isGhost && !isSub && !isSideCard && n.kind !== 'root' && n.id === termActiveId;
     const isTermLive = !isGhost && !isTermActive && !isSub && !isSideCard && n.kind !== 'root'
       && Array.isArray(n.leaves) && n.leaves.some(id => tree.status[id] && tree.status[id].alive);
-    const hasErr = !isGhost && !!(n.errors || n.interrupted || (isSum && n.summaryStatus === 'error'));
+    const hasErr = !isGhost && !!(n.errors || n.interrupted || (isSum && n.summaryStatus === 'error') || (isExp && n.exploreStatus === 'error') || (isDiff && n.diffOk === false));
     const cls = [
       'node',
       n.kind,
@@ -2053,7 +2095,18 @@ function renderTree() {
     const canPin = !isGhost && n.kind !== 'root';
     const canConcl = !isGhost && (isConvTurn(n) || (n.kind === 'summary' && n.summaryStatus !== 'generating' && n.summaryStatus !== 'error'));
     const inConcl = !!(canConcl && ann && ann.concl);
-    const innerSig = `${n.kind}\x1f${ghostInnerSig}\x1f${isMin ? 1 : 0}\x1f${canPin ? (isPinned ? 'P' : 'p') : ''}\x1f${canConcl ? (inConcl ? 'C' : 'c') : ''}\x1f${ann && ann.title ? ann.title : ''}\x1f${n.text}\x1f${n.branches}\x1f${branchMetaSig}\x1f${termBadgeSig}\x1f${isLeaf ? 1 : 0}\x1f${canBranch ? 1 : 0}\x1f${canDelete ? 1 : 0}\x1f${hasCollapse ? 1 : 0}\x1f${n.isCollapsed ? n.descCount : -1}\x1f${isSub ? `${n.subagentType || ''}:${isRunning ? 1 : 0}:${n.subagentStatus || ''}:${n.tools || 0}` : ''}\x1f${diagSig}\x1f${artSig}\x1f${sumSig}\x1f${loadBadgeSig}`;
+    const coldCue = (!isGhost && !isSideCard && !isSub && n.kind !== 'root' && state.current && state.current.source !== 'agy')
+      ? getNodeColdCue(n)
+      : null;
+    const coldCueSig = coldCue ? `${coldCue.high ? 'H' : 'M'}:${coldCue.ctxK}` : '';
+    const expSig = isExp ? `${n.exploreStatus || ''}:${n.exploreSummary || ''}:${n.exploreError || ''}:${n.updatedAt || ''}` : '';
+    const diffSig = isDiff
+      ? `${n.diffOk ? 1 : 0}:${n.refLabel || ''}:${n.changedCount || 0}:${n.totalAdditions || 0}:${n.totalDeletions || 0}:${n.diffError || ''}:${(n.fileStats || []).map(f => `${f.path}:${f.status}:${f.additions}:${f.deletions}`).join(';')}`
+      : '';
+    const knRefSig = (ann && ((ann.cards && ann.cards.length) || (ann.adrs && ann.adrs.length)))
+      ? `c:${(ann.cards || []).join(',')}|a:${(ann.adrs || []).join(',')}`
+      : '';
+    const innerSig = `${n.kind}\x1f${ghostInnerSig}\x1f${isMin ? 1 : 0}\x1f${canPin ? (isPinned ? 'P' : 'p') : ''}\x1f${canConcl ? (inConcl ? 'C' : 'c') : ''}\x1f${ann && ann.title ? ann.title : ''}\x1f${n.text}\x1f${n.branches}\x1f${branchMetaSig}\x1f${termBadgeSig}\x1f${isLeaf ? 1 : 0}\x1f${canBranch ? 1 : 0}\x1f${canDelete ? 1 : 0}\x1f${hasCollapse ? 1 : 0}\x1f${n.isCollapsed ? n.descCount : -1}\x1f${isSub ? `${n.subagentType || ''}:${isRunning ? 1 : 0}:${n.subagentStatus || ''}:${n.tools || 0}` : ''}\x1f${diagSig}\x1f${artSig}\x1f${sumSig}\x1f${expSig}\x1f${diffSig}\x1f${loadBadgeSig}\x1f${knRefSig}\x1f${coldCueSig}`;
 
     const tipParts = [ann && ann.title ? `${ann.title} — ${n.text.slice(0, 120)}` : n.text.slice(0, 160)];
     if (isSub) tipParts.push(`子代理：${n.subagentType || 'Subagent'}${isRunning ? '（執行中）' : ''}`);
@@ -2069,6 +2122,10 @@ function renderTree() {
     }
     if (isSum) {
       tipParts.push(`AI 摘要（${n.summarySource === 'agy' ? 'agy' : 'Claude'}）`);
+    }
+    if (isDiff) {
+      tipParts.push(`Git Diff · ${n.refLabel || 'HEAD'} (+${n.totalAdditions || 0} -${n.totalDeletions || 0})`);
+      if (Array.isArray(n.paths) && n.paths.length) tipParts.push(n.paths.slice(0, 5).join(', '));
     }
     if (isSum && (n.summaryLinks || []).length) {
       tipParts.push(`已載入 ${(n.summaryLinks || []).length} 個節點`);
@@ -2170,6 +2227,11 @@ function renderTree() {
           <button type="button" data-act="artifact-copy" title="${n.artifactType === 'html' ? '複製渲染後富文本（可直接貼進寄信軟體）' : '複製 Markdown 內容'}">${ico('copy', 'ico-xs')}<span>${n.artifactType === 'html' ? '複製信件' : '複製'}</span></button>
           ${n.artifactType === 'html' ? `<button type="button" data-act="artifact-open" title="在瀏覽器新分頁開啟原始 HTML">${ico('external-link', 'ico-xs')}<span>新分頁</span></button>` : ''}
         </div>` : '';
+      } else if (isDiff) {
+        acts = `<div class="acts">
+          <button type="button" class="act-resume" data-act="diff-expand" title="以全螢幕檢視完整 Git Diff">${ico('maximize-2', 'ico-xs')}<span>全螢幕</span></button>
+          <button type="button" data-act="diff-copy" title="複製原始 Unified Diff">${ico('copy', 'ico-xs')}<span>複製 Diff</span></button>
+        </div>`;
       } else if (isSum) {
         acts = n.summaryStatus === 'generating' ? '' : `<div class="acts">
           <button type="button" class="act-resume" data-act="summary-paste" title="將摘要貼入下方終端機輸入框（不自動送出）">${ico('terminal', 'ico-xs')}<span>貼入終端機</span></button>
@@ -2178,10 +2240,57 @@ function renderTree() {
           ${pinBtn}
           <button type="button" data-act="summary-delete" title="移除這個 AI 整理節點">${ico('trash-2', 'ico-xs')}<span>移除</span></button>
         </div>`;
+      } else if (isDiff) {
+        const refTxt = n.refLabel || 'HEAD';
+        const adds = n.totalAdditions || 0;
+        const dels = n.totalDeletions || 0;
+        const statsList = Array.isArray(n.fileStats) && n.fileStats.length
+          ? n.fileStats
+          : (Array.isArray(n.paths) ? n.paths.map(p => ({ path: p, status: 'unchanged', additions: 0, deletions: 0 })) : []);
+        if (isMin) {
+          cardBodyHtml = `<div class="card-min-meta"><span class="diff-badge">DIFF</span><span class="diff-ref-chip">${esc(refTxt)}</span><span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span></div>`;
+        } else {
+          const shown = statsList.slice(0, 4);
+          const moreCnt = Math.max(0, statsList.length - shown.length);
+          const listHtml = n.diffOk === false
+            ? `<div class="diff-card-err">${ico('alert-triangle', 'ico-xs')}<span>${esc(n.diffError || '無法取得 git diff')}</span></div>`
+            : `<div class="diff-card-files">
+                ${shown.map(f => {
+                  const st = f.status || 'M';
+                  const stCls = st === 'A' || st === 'U' ? 'add' : (st === 'D' ? 'del' : (st === 'unchanged' ? 'none' : 'mod'));
+                  const stLbl = st === 'unchanged' ? '—' : st;
+                  const statTxt = f.binary
+                    ? '<span class="muted">bin</span>'
+                    : (st === 'unchanged'
+                      ? '<span class="muted">無變更</span>'
+                      : `<span class="add">+${f.additions || 0}</span><span class="del">-${f.deletions || 0}</span>`);
+                  return `<div class="diff-card-file" title="${esc(f.path)}">
+                    <span class="diff-st ${stCls}">${stLbl}</span>
+                    <span class="diff-fp">${esc(f.path)}</span>
+                    <span class="diff-fstat">${statTxt}</span>
+                  </div>`;
+                }).join('')}
+                ${moreCnt ? `<div class="diff-card-more">還有 ${moreCnt} 個檔案…</div>` : ''}
+                <button type="button" class="diag-thumb-expand art-expand-btn" data-act="diff-expand" aria-label="全螢幕檢視 ${esc(n.text)}" title="全螢幕檢視 Git Diff">${ico('maximize-2', 'ico-xs')}<span>展開</span></button>
+              </div>`;
+          cardBodyHtml = `${listHtml}
+            <div class="diag-meta">
+              <span class="diff-badge">DIFF</span>
+              <span class="diff-ref-chip" title="比對範圍">${esc(refTxt)}</span>
+              <span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span>
+            </div>`;
+        }
+      } else if (isExp) {
+        acts = n.exploreStatus === 'pending' ? '' : `<div class="acts">
+          <button type="button" class="act-resume" data-act="explore-deepdive" title="帶著精煉前導脈絡開啟乾淨新對話深入追問">${ico('terminal', 'ico-xs')}<span>接續深挖</span></button>
+          <button type="button" data-act="explore-savecard" title="存成知識卡：標題預填這個名詞，按 Enter 先存到收件匣（之後可再用 AI 整理成正式卡）">${ico('book-open', 'ico-xs')}<span>存成卡片</span></button>
+          <button type="button" data-act="explore-delete" title="移除此探索子節點">${ico('trash-2', 'ico-xs')}</button>
+        </div>`;
       } else if (n.kind !== 'root' && !isSub) {
+        const coldSuffix = coldCue ? `（${coldCue.title}）` : '';
         acts = `<div class="acts">
-          ${isLeaf ? `<button type="button" class="act-resume" data-act="resume" title="${isTermActive ? '聚焦下方正在接續這個節點的終端機' : '在下方終端機接續這條分支'}">${ico(isTermActive ? 'terminal' : 'play', 'ico-xs')}<span>${isTermActive ? '聚焦終端' : '接續'}</span></button>` : ''}
-          ${canBranch ? `<button type="button" class="${isLeaf ? '' : 'act-resume'}" data-act="branch" title="從這個節點複製出新分支，並在下方終端機接續">${ico('git-branch', 'ico-xs')}<span>新分支</span></button>` : ''}
+          ${isLeaf ? `<button type="button" class="act-resume" data-act="resume" title="${esc(isTermActive ? '聚焦下方正在接續這個節點的終端機' : `在下方終端機接續這條分支${coldSuffix}`)}">${ico(isTermActive ? 'terminal' : 'play', 'ico-xs')}<span>${isTermActive ? '聚焦終端' : '接續'}</span></button>` : ''}
+          ${canBranch ? `<button type="button" class="${isLeaf ? '' : 'act-resume'}" data-act="branch" title="${esc(`從這個節點複製出新分支，並在下方終端機接續${coldSuffix}`)}">${ico('git-branch', 'ico-xs')}<span>新分支</span></button>` : ''}
           <span class="act-mem-split">
             <button type="button" class="act-mem-extract act-digest" data-act="digest" title="AI 整理：以分支方式新增一個摘要節點（可再拖曳 Path 載入到其他節點）">${ico('sparkles', 'ico-xs')}<span>AI 整理</span></button>
             <button type="button" class="act-mem-pick" data-act="digest-pick" title="輸入整理方向或切換擷取範圍" aria-label="AI 整理選項：輸入整理方向或切換擷取範圍" aria-haspopup="dialog">${ico('chevron-down', 'ico-xs')}</button>
@@ -2254,6 +2363,71 @@ function renderTree() {
               ${n.exists ? '' : '<span class="diag-missing">找不到</span>'}
             </div>`;
         }
+      } else if (isDiff) {
+        const refTxt = n.refLabel || 'HEAD';
+        const adds = n.totalAdditions || 0;
+        const dels = n.totalDeletions || 0;
+        const statsList = Array.isArray(n.fileStats) && n.fileStats.length
+          ? n.fileStats
+          : (Array.isArray(n.paths) ? n.paths.map(p => ({ path: p, status: 'unchanged', additions: 0, deletions: 0 })) : []);
+        if (isMin) {
+          cardBodyHtml = `<div class="card-min-meta"><span class="diff-badge">DIFF</span><span class="diff-ref-chip">${esc(refTxt)}</span><span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span></div>`;
+        } else {
+          const shown = statsList.slice(0, 4);
+          const moreCnt = Math.max(0, statsList.length - shown.length);
+          const listHtml = n.diffOk === false
+            ? `<div class="diff-card-err">${ico('alert-triangle', 'ico-xs')}<span>${esc(n.diffError || '無法取得 git diff')}</span></div>`
+            : `<div class="diff-card-files">
+                ${shown.map(f => {
+                  const st = f.status || 'M';
+                  const stCls = st === 'A' || st === 'U' ? 'add' : (st === 'D' ? 'del' : (st === 'unchanged' ? 'none' : 'mod'));
+                  const stLbl = st === 'unchanged' ? '—' : st;
+                  const statTxt = f.binary
+                    ? '<span class="muted">bin</span>'
+                    : (st === 'unchanged'
+                      ? '<span class="muted">無變更</span>'
+                      : `<span class="add">+${f.additions || 0}</span><span class="del">-${f.deletions || 0}</span>`);
+                  return `<div class="diff-card-file" title="${esc(f.path)}">
+                    <span class="diff-st ${stCls}">${stLbl}</span>
+                    <span class="diff-fp">${esc(f.path)}</span>
+                    <span class="diff-fstat">${statTxt}</span>
+                  </div>`;
+                }).join('')}
+                ${moreCnt ? `<div class="diff-card-more">還有 ${moreCnt} 個檔案…</div>` : ''}
+                <button type="button" class="diag-thumb-expand art-expand-btn" data-act="diff-expand" aria-label="全螢幕檢視 ${esc(n.text)}" title="全螢幕檢視 Git Diff">${ico('maximize-2', 'ico-xs')}<span>展開</span></button>
+              </div>`;
+          cardBodyHtml = `${listHtml}
+            <div class="diag-meta">
+              <span class="diff-badge">DIFF</span>
+              <span class="diff-ref-chip" title="比對範圍">${esc(refTxt)}</span>
+              <span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span>
+            </div>`;
+        }
+      } else if (isExp) {
+        if (isMin) {
+          const minBadge = n.exploreStatus === 'pending' ? '探索中…' : (n.exploreStatus === 'error' ? '失敗' : '名詞解析');
+          cardBodyHtml = `<div class="card-min-meta"><span class="exp-badge">${esc(minBadge)}</span></div>`;
+        } else if (n.exploreStatus === 'pending') {
+          cardBodyHtml = `<div class="sum-loading">
+            <span class="sum-spin">${ico('loader-circle', 'ico-sm')}</span>
+            <span>正在濃縮前因後果並解析「${esc(n.exploreTerm || n.text)}」…</span>
+          </div>`;
+        } else if (n.exploreStatus === 'error') {
+          cardBodyHtml = `<div class="sum-error">
+            <div>${ico('alert-triangle', 'ico-xs')}<span>${esc(n.exploreError || '探索失敗')}</span></div>
+          </div>`;
+        } else {
+          const pts = (n.exploreKeyPoints || []).slice(0, 3);
+          cardBodyHtml = `<div class="exp-card-body">
+            ${n.exploreSummary ? `<div class="exp-summary">${esc(n.exploreSummary)}</div>` : ''}
+            ${pts.length ? `<ul class="exp-pts">${pts.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
+          </div>`;
+        }
+      } else if (isDiff) {
+        acts = `<div class="acts">
+          <button type="button" class="act-resume" data-act="diff-expand" title="以全螢幕檢視完整 Git Diff">${ico('maximize-2', 'ico-xs')}<span>全螢幕</span></button>
+          <button type="button" data-act="diff-copy" title="複製原始 Unified Diff">${ico('copy', 'ico-xs')}<span>複製 Diff</span></button>
+        </div>`;
       } else if (isSum) {
         const srcTag = n.summarySource === 'agy' ? 'agy' : 'Claude';
         const cnt = Array.isArray(n.summaryItems) ? n.summaryItems.length : 0;
@@ -2306,20 +2480,34 @@ function renderTree() {
       const compactForkPill = (n.kind === 'compact' && canBranch)
         ? `<span class="compact-fork-pill" title="壓縮後的節點適合拿來分岔：新分支帶的是壓縮摘要，可以共用主幹壓縮後的快取，比從壓縮前的節點分岔省 Token">${ico('git-branch', 'ico-xs')}<span>從這裡分岔較省</span></span>`
         : '';
+      const coldCachePill = (isLeaf && !isTermActive && n.kind !== 'compact' && coldCue && coldCue.high)
+        ? `<span class="cold-cache-pill" title="${esc(coldCue.title)}">${ico('clock', 'ico-xs')}<span>冷快取 · ~${coldCue.ctxK}k</span></span>`
+        : '';
       const termActiveBadge = isTermActive
         ? `<span class="term-active-pill${(termActiveBusy || isRunning) ? ' is-busy' : ''}" title="目前下方終端機正從此節點接續對話"><span class="term-active-dot" aria-hidden="true"></span>${ico('terminal', 'ico-xs')}<span>${(termActiveBusy || isRunning) ? '輸出中' : '接續中'}</span></span>`
         : '';
+      const knBadgesHtml = (() => {
+        if (!ann || isSideCard || isGhost || isSub || n.kind === 'root') return '';
+        let h = '';
+        if (Array.isArray(ann.cards) && ann.cards.length) {
+          h += `<span class="kn-node-badge is-card" title="已載入知識卡：${esc(ann.cards.join('、'))}">${ico('book-open', 'ico-xs')}<span>${ann.cards.length}</span></span>`;
+        }
+        if (Array.isArray(ann.adrs) && ann.adrs.length) {
+          h += `<span class="kn-node-badge is-adr" title="已載入 ADR：${esc(ann.adrs.join('、'))}">${ico('shield', 'ico-xs')}<span>${ann.adrs.length}</span></span>`;
+        }
+        return h;
+      })();
       rec.el.innerHTML = `${termActiveBadge}<div class="node-head">
           <span class="node-ico ${n.kind}${isArt ? ` ${n.artifactType || 'md'}` : ''}">${nodeTypeIcon(n.kind, n.artifactType)}</span>
           ${titleHtml}
-          ${loadBadgesHtml}
+          ${loadBadgesHtml}${knBadgesHtml}
           ${conclMark}
           ${pinMark}
           ${minToggleBtn}
           ${branchStartPill}
           ${branchPill}
         </div>
-        ${compactForkPill}${subMetaHtml}${cardBodyHtml}${acts}${collapseBtn}${linkPort}`;
+        ${compactForkPill}${coldCachePill}${subMetaHtml}${cardBodyHtml}${acts}${collapseBtn}${linkPort}`;
       rec.innerSig = innerSig;
       rec.w = 0;
       rec.h = 0;
@@ -2378,6 +2566,7 @@ function renderTree() {
     const isDiag = n.kind === 'diagram';
     const isArt = n.kind === 'artifact';
     const isSum = n.kind === 'summary';
+    const isDiff = n.kind === 'diff';
     const edgeColor = isGhost
       ? (n.ghostMode === 'branch' ? `var(--b${n.branchColor})` : 'var(--ok)')
       : isSub
@@ -2386,9 +2575,11 @@ function renderTree() {
           ? 'var(--b4)'
           : isSum
             ? 'var(--b3)'
-            : isArt
-              ? (n.artifactType === 'html' ? 'var(--b2)' : 'var(--b1)')
-              : `var(--b${n.branchColor})`;
+            : isDiff
+              ? 'var(--ok)'
+              : isArt
+                ? (n.artifactType === 'html' ? 'var(--b2)' : 'var(--b1)')
+                : `var(--b${n.branchColor})`;
     const edgeCls = [
       activeEdge ? 'edge active' : 'edge dim',
       isGhost ? (n.ghostActive ? 'ghost-edge is-active' : 'ghost-edge is-bg') : '',
@@ -2397,6 +2588,7 @@ function renderTree() {
       isDiag ? 'diagram-edge' : '',
       isArt ? 'artifact-edge' : '',
       isSum ? 'summary-edge' : '',
+      isDiff ? 'diff-edge' : '',
       ((isSub && n.running) || (isSum && n.summaryStatus === 'generating')) ? 'running' : '',
     ].filter(Boolean).join(' ');
 
@@ -2458,10 +2650,11 @@ function renderTree() {
         : `M${x1},${y1} C${x1},${y1 + bend} ${x2},${y2 - bend} ${x2},${y2}`;
       const lKey = `load:${n.id}->${tid}`;
       const lTip = `${isSumSrc ? '摘要' : '結論'}載入連線：${turnDisplayTitle(n.id, isSumSrc ? 'AI 摘要' : '節點').slice(0, 24)} → ${turnDisplayTitle(tid, '節點').slice(0, 24)}（點擊跳躍置中，再點一次跳回）`;
-      edgeKeys.push(`load|${isSumSrc ? 's' : 'c'}|${hot ? 1 : 0}|${d}`);
-      tracePaths.push(`<path class="load-edge${kindCls}${hot ? ' is-hot' : ''}" data-edge-key="${esc(lKey)}" d="${d}"/>`);
+      // hover 強調（is-hot）不列入簽章：由 applyLoadHover() 直接切換 class，不重建整個 SVG
+      edgeKeys.push(`load|${isSumSrc ? 's' : 'c'}|${d}`);
+      tracePaths.push(`<path class="load-edge${kindCls}${hot ? ' is-hot' : ''}" data-edge-key="${esc(lKey)}" data-load-src="${esc(n.id)}" d="${d}"/>`);
       tracePaths.push(`<path class="edge-hit load-hit" data-edge-key="${esc(lKey)}" data-edge-from="${esc(n.id)}" data-edge-to="${esc(tid)}" data-x1="${x1}" data-y1="${y1}" data-x2="${x2}" data-y2="${y2}" d="${d}"><title>${esc(lTip)}</title></path>`);
-      traceDots.push(`<circle class="load-dot${kindCls}${hot ? ' is-hot' : ''}" cx="${x2}" cy="${y2}" r="4"/>`);
+      traceDots.push(`<circle class="load-dot${kindCls}${hot ? ' is-hot' : ''}" data-load-src="${esc(n.id)}" cx="${x2}" cy="${y2}" r="4"/>`);
     }
   }
 
@@ -2649,7 +2842,16 @@ async function openTerminalAt({ from, branch = false, auto = false, ack = [] } =
     renderTree();
   }
   try {
-    const d = await post(groupUrl('open'), { from, branch, auto, cols, rows, ack, skipPostCompactHint: costHintOff('postcompact') });
+    const d = await post(groupUrl('open'), {
+      from,
+      branch,
+      auto,
+      cols,
+      rows,
+      ack,
+      skipPostCompactHint: costHintOff('postcompact'),
+      skipColdHint: costHintOff('cold'),
+    });
     if (!state.current || state.current.key !== groupKey) {
       if (pendingKey) state.termPreviews.delete(pendingKey);
       return;
@@ -2661,6 +2863,10 @@ async function openTerminalAt({ from, branch = false, auto = false, ack = [] } =
       renderTree();
       const info = d.needConfirm;
       const choice = await askCostConfirm(info, { highlightId: info.compactId || '' });
+      if (choice === 'alt' && info.altAction === 'summarize') {
+        triggerSummary(info.altTurnId || from);
+        return;
+      }
       if (choice === 'alt' && info.compactId) return openTerminalAt({ from: info.compactId, branch: true, ack: [...ack, info.type] });
       if (choice === 'ok') return openTerminalAt({ from, branch, auto, ack: [...ack, info.type] });
       return;
@@ -2718,9 +2924,12 @@ async function openTerminalAt({ from, branch = false, auto = false, ack = [] } =
       pulseTermActiveNode(activeNodeId);
     }
     if (d.forked) {
-      toast(d.reason === 'external'
+      const base = d.reason === 'external'
         ? '這個 session 正在外部終端機開著，為避免兩邊同時寫入，已自動分岔成新 session 並在下方開啟'
-        : '已從這個節點複製出新分支，直接在下方終端機輸入即可', 4500);
+        : '已從這個節點複製出新分支，直接在下方終端機輸入即可';
+      toast(d.coldNotice && d.coldNotice.toastText ? `${base}（${d.coldNotice.toastText}）` : base, d.coldNotice ? 6000 : 4500);
+    } else if (!auto && d.coldNotice && d.coldNotice.toastText) {
+      toast(d.coldNotice.toastText, 5500);
     }
   } catch (err) {
     if (pendingKey) state.termPreviews.delete(pendingKey);
@@ -2733,8 +2942,25 @@ async function openTerminalAt({ from, branch = false, auto = false, ack = [] } =
   }
 }
 
-// 分岔／續聊前的 Token 成本提示（不強制）；回傳 'ok'（照原意繼續）、'alt'（改用建議節點）或 'cancel'
+// 分岔／續聊前的 Token 成本提示（不強制）；回傳 'ok'（照原意繼續）、'alt'（改用建議節點／AI 整理）或 'cancel'
 const COST_HINT_OFF_KEY = 'smind.costHintOff';
+const CACHE_TTL_MS = 60 * 60 * 1000;
+const COLD_MIN_CTX = 20000;
+const COLD_MODAL_MIN_CTX = 80000;
+function getNodeColdCue(n, now = Date.now()) {
+  if (!n || !n.lastCallTs || !(n.ctx >= COLD_MIN_CTX)) return null;
+  const ts = Date.parse(n.lastCallTs);
+  if (!Number.isFinite(ts)) return null;
+  const agoMs = now - ts;
+  if (!(agoMs > CACHE_TTL_MS)) return null;
+  const ctxK = Math.round(n.ctx / 1000);
+  const coldEqM = ((n.ctx * 2) / 1e6).toFixed(2);
+  return {
+    ctxK,
+    high: n.ctx >= COLD_MODAL_MIN_CTX,
+    title: `快取已過期：首句約重寫 ~${ctxK}k 上下文（約 ${coldEqM}M 等效 Token）`,
+  };
+}
 function costHintOff(key) {
   try { return !!(JSON.parse(localStorage.getItem(COST_HINT_OFF_KEY) || '{}') || {})[key]; } catch { return false; }
 }
@@ -2767,7 +2993,9 @@ ${info.tip || ''}`) ? 'ok' : 'cancel');
   altBtn.classList.toggle('primary', !!(info.altLabel && info.preferAlt));
   const dismissWrap = $('costConfirmDismissWrap');
   const dismissChk = $('costConfirmDismiss');
+  const dismissLbl = $('costConfirmDismissLabel');
   dismissWrap.hidden = !info.dismissKey;
+  if (dismissLbl && info.dismissLabel) dismissLbl.textContent = info.dismissLabel;
   dismissChk.checked = false;
   // 有建議節點時：對話框移到下方、背景只輕微變暗，並把畫布移到建議節點，讓使用者看得到亮框
   dlg.classList.toggle('suggesting', !!highlightId);
@@ -2798,6 +3026,7 @@ ${info.tip || ''}`) ? 'ok' : 'cancel');
   });
 }
 window.askCostConfirm = askCostConfirm;
+window.costHintOff = costHintOff;
 
 let pendingDeleteTurnId = null;
 
@@ -3174,6 +3403,8 @@ $('nodes').addEventListener('click', (e) => {
     window.open(artifactUrl(id, 'open'), '_blank', 'noopener,noreferrer');
     return;
   }
+  if (act && act.dataset.act === 'diff-expand') { e.stopPropagation(); openDiffModal(id); return; }
+  if (act && act.dataset.act === 'diff-copy') { e.stopPropagation(); copyDiffContent(id); return; }
   selectTurn(id);
   // 若這個葉節點已經有開啟中的終端機分頁，直接切換過去；不自動啟動新 CLI 子程序
   const turn = findTurn(id);
@@ -3184,10 +3415,11 @@ $('nodes').addEventListener('click', (e) => {
 });
 $('nodes').addEventListener('dblclick', (e) => {
   if (dragMoved) return;
-  const el = e.target.closest('.node.diagram, .node.artifact');
+  const el = e.target.closest('.node.diagram, .node.artifact, .node.diff');
   if (!el || e.target.closest('button')) return;
   e.stopPropagation();
   if (el.classList.contains('diagram')) openDiagramModal(el.dataset.id);
+  else if (el.classList.contains('diff')) openDiffModal(el.dataset.id);
   else openArtifactModal(el.dataset.id);
 });
 $('nodes').addEventListener('error', (e) => {
@@ -3327,6 +3559,11 @@ window.addEventListener('pointerup', () => {
   setTimeout(() => { dragMoved = false; }, 0);
 });
 elCanvas.addEventListener('wheel', (e) => {
+  if (e.target.closest('.knowledge-body')) {
+    // 知識卡／ADR 下滑窗交由原生垂直捲動，不觸發畫布縮放或結論輪播
+    e.stopPropagation();
+    return;
+  }
   if (e.target.closest('.concl-drawer')) {
     // 抽屜內滾輪改為逐張切換結論卡（循環）
     conclWheel(e);
@@ -3385,12 +3622,114 @@ function renderDetailItemHtml(it) {
   if (it.t === 'note') return `<div class="msg note">${ico('alert-circle', 'ico-xs')}<span>${esc(it.text)}</span></div>`;
   if (it.t === 'tool') {
     const err = it.result && it.result.error;
-    return `<details class="tool"><summary>${ico('wrench', 'ico-xs tool-ico')}<b>${esc(it.name)}</b> ${err ? `<span class="err">${ico('alert-circle', 'ico-xs')}</span> ` : ''}<span class="tool-sum">${esc(it.summary)}</span></summary><div>
+    return `<details class="tool" data-k="t:${esc(it.id || "")}"><summary>${ico('wrench', 'ico-xs tool-ico')}<b>${esc(it.name)}</b> ${err ? `<span class="err">${ico('alert-circle', 'ico-xs')}</span> ` : ''}<span class="tool-sum">${esc(it.summary)}</span></summary><div>
       <div class="lbl">輸入</div><pre>${esc(it.input)}</pre>
       ${it.result ? `<div class="lbl">結果</div><pre>${esc(it.result.text)}</pre>` : '<div class="lbl">（尚無結果）</div>'}
     </div></details>`;
   }
   return '';
+}
+
+// 右滑窗區塊化：回合最後的文字回覆（最終輸出）完整保留；其前的「旁白＋工具」整段收成一個預設摺疊的「執行過程」。
+// 過程內再把連續 2 個以上的工具收成小群組，展開時仍可逐筆查看輸入與結果。
+const TOOL_GROUP_MIN = 2;
+function toolRunBlocks(items) {
+  const runs = [];
+  for (const it of items) {
+    const last = runs[runs.length - 1];
+    if (it.t === 'tool' && last && last.tools) last.items.push(it);
+    else runs.push({ tools: it.t === 'tool', items: [it] });
+  }
+  return runs.flatMap(r => r.tools && r.items.length >= TOOL_GROUP_MIN
+    ? [{ type: 'tools', items: r.items }]
+    : r.items.map(it => ({ type: 'item', items: [it] })));
+}
+
+function detailBlocks(items) {
+  let cut = items.length;
+  while (cut > 0 && items[cut - 1].t !== 'tool') cut--;
+  const proc = items.slice(0, cut);
+  const final = items.slice(cut);
+  if (proc.length < 2) return toolRunBlocks(items);
+  return [{ type: 'process', items: proc, live: final.length === 0 }, ...final.map(it => ({ type: 'item', items: [it] }))];
+}
+
+function detailBlockSig(b) {
+  const inner = b.items.map(detailItemSig).join('|');
+  return b.type === 'item' ? inner : `${b.type}${b.live ? '*' : ''}[${inner}]`;
+}
+
+function toolStatsHtml(tools) {
+  const counts = new Map();
+  let errs = 0, pending = 0;
+  for (const it of tools) {
+    counts.set(it.name, (counts.get(it.name) || 0) + 1);
+    if (it.result && it.result.error) errs++;
+    if (!it.result) pending++;
+  }
+  const names = [...counts].sort((a, c) => c[1] - a[1])
+    .map(([n, c]) => `<span class="tg-name">${esc(n)}${c > 1 ? `<i>×${c}</i>` : ''}</span>`).join('');
+  return `<span class="tg-names">${names}</span>`
+    + (errs ? `<span class="err" title="${errs} 筆失敗">${ico('alert-circle', 'ico-xs')}${errs}</span>` : '')
+    + (pending ? `<span class="tg-pending" title="${pending} 筆執行中">${ico('loader-circle', 'ico-xs')}</span>` : '');
+}
+
+function renderDetailBlockHtml(b) {
+  if (b.type === 'item') return renderDetailItemHtml(b.items[0]);
+  const tools = b.items.filter(it => it.t === 'tool');
+  const caret = ico('chevron-right', 'ico-xs tg-caret');
+  if (b.type === 'tools') {
+    return `<details class="tool-group" data-k="g:${esc(tools[0].id || '')}"><summary>${caret}${ico('layers', 'ico-xs tool-ico')}<b>工具 ×${tools.length}</b>${toolStatsHtml(tools)}</summary><div class="tg-body">${b.items.map(renderDetailItemHtml).join('')}</div></details>`;
+  }
+  // 執行過程：每段旁白保留顯示，右側徽章顯示該段執行的工具數；點徽章才在下方展開工具清單
+  const steps = [];
+  b.items.forEach((it, idx) => {
+    if (it.t === 'tool') {
+      if (!steps.length) steps.push({ k: `s:${idx}`, head: null, tools: [] });
+      steps[steps.length - 1].tools.push(it);
+    } else {
+      steps.push({ k: `s:${idx}`, head: it, tools: [] });
+    }
+  });
+  const texts = b.items.filter(it => it.t === 'text' && (it.text || '').trim());
+  const label = b.live ? '執行中' : '執行過程';
+  const stepsHtml = steps.map(st => {
+    let badge = '';
+    if (st.tools.length) {
+      const open = openDetailSteps.has(st.k);
+      const errs = st.tools.filter(t => t.result && t.result.error).length;
+      const pending = st.tools.some(t => !t.result);
+      const names = [...new Set(st.tools.map(t => t.name))];
+      const nameLabel = names.length === 1 ? names[0] : '工具';
+      badge = `<button type="button" class="step-badge${errs ? ' has-err' : ''}" data-step-toggle="${esc(st.k)}" aria-expanded="${open}" title="${esc(st.tools.map(t => `${t.name}：${t.summary || ''}`).join('\n').slice(0, 600))}">${ico(pending ? 'loader-circle' : (errs ? 'alert-circle' : 'wrench'), `ico-xs${pending ? ' spin' : ''}`)}<span>${esc(nameLabel)}</span><b>${st.tools.length}</b>${ico('chevron-down', 'ico-xs step-caret')}</button>`;
+    }
+    const headHtml = st.head ? renderDetailItemHtml(st.head) : `<div class="step-empty">（無說明）</div>`;
+    const toolsHtml = st.tools.length
+      ? `<div class="step-tools${openDetailSteps.has(st.k) ? '' : ' hidden'}">${st.tools.map(renderDetailItemHtml).join('')}</div>` : '';
+    return `<div class="proc-step" data-step="${esc(st.k)}"><div class="step-row">${headHtml}${badge}</div>${toolsHtml}</div>`;
+  }).join('');
+  return `<details class="tool-group proc-group${b.live ? ' is-live' : ''}" data-k="proc"${procGroupOpenPref() ? ' open' : ''}><summary>${caret}${ico(b.live ? 'loader-circle' : 'layers', 'ico-xs tool-ico')}<b>${label}</b><span class="pg-count">${texts.length ? `${texts.length} 段說明・` : ''}${tools.length} 個工具</span>${toolStatsHtml(tools)}</summary><div class="tg-body">${stepsHtml}</div></details>`;
+}
+
+// 各段工具清單的展開狀態（切換節點時清空）與「執行過程」整段收合偏好（全域記住）
+const openDetailSteps = new Set();
+const PROC_OPEN_KEY = 'sm.procGroupOpen';
+function procGroupOpenPref() {
+  try { return localStorage.getItem(PROC_OPEN_KEY) !== '0'; } catch { return true; }
+}
+
+// 增量替換區塊時，依 data-k 保留使用者已展開的摺疊（過程群組、工具小群組、單筆工具）
+function replaceDetailBlock(prevEl, nextEl) {
+  const openKeys = new Set();
+  const collect = el => { if (el.tagName === 'DETAILS' && el.open && el.dataset.k) openKeys.add(el.dataset.k); };
+  collect(prevEl);
+  prevEl.querySelectorAll('details[open][data-k]').forEach(collect);
+  if (openKeys.size) {
+    const apply = el => { if (el.tagName === 'DETAILS' && openKeys.has(el.dataset.k)) el.open = true; };
+    apply(nextEl);
+    nextEl.querySelectorAll('details[data-k]').forEach(apply);
+  }
+  prevEl.replaceWith(nextEl);
 }
 
 function makeDetailElement(html) {
@@ -3438,7 +3777,9 @@ async function selectTurn(id, { ensure = true, keepEdgeJump = false } = {}) {
   const isDiag = !!(turn && turn.kind === 'diagram');
   const isArt = !!(turn && turn.kind === 'artifact');
   const isSum = !!(turn && turn.kind === 'summary');
-  const isSideOnly = isSub || isDiag || isArt || isSum;
+  const isDiff = !!(turn && turn.kind === 'diff');
+  const isExp = !!(turn && turn.kind === 'explore');
+  const isSideOnly = isSub || isDiag || isArt || isSum || isDiff || isExp;
   $('detailBranchBtn').classList.toggle('hidden', id === 'root' || isSideOnly || !canBranch);
   $('detailDeleteTurnBtn').classList.toggle('hidden', id === 'root' || isSideOnly || !canDeleteTurn(id));
   $('detailMemGroup').classList.toggle('hidden', id === 'root' || isSideOnly);
@@ -3447,6 +3788,7 @@ async function selectTurn(id, { ensure = true, keepEdgeJump = false } = {}) {
   renderTermContextBar();
   if (ensure && el && !isNarrow()) ensureVisible(el);
   renderedDetail = { id: null, headerSig: '', itemSigs: [] };
+  openDetailSteps.clear();
   if (!state.current || fullDetailFor !== `${state.current.key}|${id}`) fullDetailFor = null;
   lastSideCardRefreshSig = sideCardTreeSig(turn);
   $('detailBody').innerHTML = '<div class="muted">載入中…</div>';
@@ -3461,21 +3803,29 @@ async function loadDetail(id, scrollTop) {
   let d = await r.json();
   // 簽章一律以精簡版計算：只有精簡版內容變動時才重新向後端要全文，避免輪詢時反覆整份重新解析
   const wantFull = !!(d.truncated && fullDetailFor === `${groupKey}|${id}`);
-  const itemSigs = d.items.map(detailItemSig);
+  let blocks = detailBlocks(d.items);
+  const itemSigs = blocks.map(detailBlockSig);
   const diagChildSig = Array.isArray(d.diagrams) && d.diagrams.length
     ? d.diagrams.map(x => `${x.id}:${Math.floor(x.mtimeMs || 0)}:${x.exists ? 1 : 0}`).join(';')
     : '';
   const artChildSig = Array.isArray(d.artifacts) && d.artifacts.length
     ? d.artifacts.map(x => `${x.id}:${Math.floor(x.mtimeMs || 0)}:${x.exists ? 1 : 0}`).join(';')
     : '';
+  const diffChildSig = Array.isArray(d.diffs) && d.diffs.length
+    ? d.diffs.map(x => `${x.id}:${x.changedCount || 0}:${x.totalAdditions || 0}:${x.totalDeletions || 0}`).join(';')
+    : '';
   const sumChildSig = d.summary ? `${d.summary.id}:${d.summary.status}:${d.summary.itemCount}` : '';
   const headerSig = (wantFull ? 'full|' : '') + (d.kind === 'diagram'
     ? `diagram|${d.diagramTypeLabel || ''}|${d.exists ? 1 : 0}|${d.hasSvg ? 1 : 0}|${Math.floor(d.mtimeMs || 0)}|${d.displayPath || ''}`
     : d.kind === 'artifact'
       ? `artifact|${d.artifactType || ''}|${d.exists ? 1 : 0}|${Math.floor(d.mtimeMs || 0)}|${d.displayPath || ''}`
-      : d.kind === 'summary'
-        ? `summary|${d.summaryStatus || ''}|${d.summaryLayout || ''}|${d.updatedAt || ''}|${d.summaryError || ''}|${(d.summaryItems || []).map(x => `${x.icon}:${x.label}:${x.detail}`).join(';')}|${summaryLinksOf(d.id).join(',')}`
-        : `${d.kind}|${d.subagentType || ''}|${d.subagentStatus || ''}|${(d.text || '').length}|${(d.images || []).length}|${diagChildSig}|${artChildSig}|${sumChildSig}|${loadedSummariesFor(d.id).join(',')}|${d.truncated ? 1 : 0}`);
+      : d.kind === 'diff'
+        ? `diff|${d.diffOk ? 1 : 0}|${d.refLabel || ''}|${d.changedCount || 0}|${d.totalAdditions || 0}|${d.totalDeletions || 0}|${(d.paths || []).join(',')}`
+        : d.kind === 'explore'
+          ? `explore|${d.exploreStatus || ''}|${d.updatedAt || ''}|${d.exploreError || ''}|${(d.exploreSummary || '').length}|${(d.exploreExplanation || '').length}`
+          : d.kind === 'summary'
+          ? `summary|${d.summaryStatus || ''}|${d.summaryLayout || ''}|${d.updatedAt || ''}|${d.summaryError || ''}|${(d.summaryItems || []).map(x => `${x.icon}:${x.label}:${x.detail}`).join(';')}|${summaryLinksOf(d.id).join(',')}`
+          : `${d.kind}|${d.subagentType || ''}|${d.subagentStatus || ''}|${(d.text || '').length}|${(d.images || []).length}|${diagChildSig}|${artChildSig}|${diffChildSig}|${sumChildSig}|${loadedSummariesFor(d.id).join(',')}|${d.truncated ? 1 : 0}`);
   const sig = `${id}|${headerSig}|${itemSigs.join(',')}`;
   if (sig === detailSig && !scrollTop) return;
   detailSig = sig;
@@ -3486,6 +3836,7 @@ async function loadDetail(id, scrollTop) {
       const fd = await fr.json();
       if (!state.current || state.current.key !== groupKey || state.selected !== id) return;
       d = { ...fd, truncated: true, full: true };
+      blocks = detailBlocks(d.items || []); // 群組結構與精簡版相同，僅內容換成全文
     } catch (err) {
       fullDetailFor = null;
       detailSig = '';
@@ -3501,13 +3852,25 @@ async function loadDetail(id, scrollTop) {
         ? (d.artifactType === 'html' ? 'HTML 文件 / 信件' : 'Markdown 文件')
         : d.kind === 'summary'
           ? `AI 摘要 · ${d.summarySource === 'agy' ? 'agy' : 'Claude'}`
-          : ({ prompt: '提問', command: '指令', compact: '壓縮', root: '起點' }[d.kind] || d.kind);
+          : d.kind === 'diff'
+            ? `Git Diff · ${d.refLabel || 'HEAD'}`
+            : d.kind === 'explore'
+            ? `名詞探索 · ${d.exploreTerm || d.text || ''}`
+            : ({ prompt: '提問', command: '指令', compact: '壓縮', root: '起點' }[d.kind] || d.kind);
   $('detailKind').innerHTML = `${nodeTypeIcon(d.kind, d.artifactType)}<span>${esc(kindLabel)}</span>`;
   $('detailHeadLabel').textContent = kindLabel;
   fillAnnot(id);
   $('detailTime').textContent = fmtTime(d.ts);
 
   const body = $('detailBody');
+  if (d.kind === 'explore') {
+    if (window.SMKnowledge && typeof window.SMKnowledge.renderExploreDetail === 'function') {
+      window.SMKnowledge.renderExploreDetail(body, d);
+    } else {
+      body.innerHTML = `<div class="md">${md(d.exploreExplanation || d.exploreSummary || '')}</div>`;
+    }
+    return;
+  }
   if (d.kind === 'summary') {
     const parentId = d.parent || (d.id.startsWith('sum-') ? d.id.slice(4) : '');
     const srcTag = d.summarySource === 'agy' ? 'agy' : 'Claude';
@@ -3568,6 +3931,29 @@ async function loadDetail(id, scrollTop) {
     </div>`;
     renderedDetail = { id, headerSig, itemSigs: [] };
     if (scrollTop) body.scrollTop = 0;
+    return;
+  }
+
+  if (d.kind === 'diff') {
+    const refTxt = d.refLabel || 'HEAD';
+    const adds = d.totalAdditions || 0;
+    const dels = d.totalDeletions || 0;
+    body.innerHTML = `<div class="detail-diagram detail-diff">
+      <div class="detail-diag-bar">
+        <span class="diff-badge">DIFF</span>
+        <span class="diff-ref-chip">${esc(refTxt)}</span>
+        <span class="diff-stat-mini" data-diff-summary-stat="${esc(d.id)}"><span class="add">+${adds}</span><span class="del">-${dels}</span></span>
+        <div class="detail-diag-acts">
+          <button type="button" class="mini primary-soft btn-ico" data-diff-expand="${esc(d.id)}" title="全螢幕檢視完整 Git Diff">${ico('maximize-2', 'ico-xs')}<span>全螢幕</span></button>
+          <button type="button" class="mini btn-ico" data-diff-refresh="${esc(d.id)}" title="重新執行 git diff 取得最新變更">${ico('rotate-cw', 'ico-xs')}<span>重載</span></button>
+          <button type="button" class="mini btn-ico" data-diff-copy="${esc(d.id)}" title="複製原始 Unified Diff">${ico('copy', 'ico-xs')}<span>複製 Diff</span></button>
+        </div>
+      </div>
+      <div class="detail-diff-body" data-diff-box="${esc(d.id)}"><div class="muted">載入 Git Diff 中…</div></div>
+    </div>`;
+    renderedDetail = { id, headerSig, itemSigs: [] };
+    if (scrollTop) body.scrollTop = 0;
+    loadDetailDiff(d.id, { refresh: false });
     return;
   }
 
@@ -3671,26 +4057,24 @@ async function loadDetail(id, scrollTop) {
     && renderedDetail.id === id
     && renderedDetail.headerSig === headerSig
     && renderedDetail.itemSigs.length > 0
-    && d.items.length >= renderedDetail.itemSigs.length;
+    && itemSigs.length > 0;
 
   if (canPatch) {
     const itemsHost = body.querySelector('.detail-items');
     if (itemsHost && itemsHost.children.length === renderedDetail.itemSigs.length) {
-      for (let i = 0; i < d.items.length; i++) {
+      for (let i = 0; i < blocks.length; i++) {
         if (i < renderedDetail.itemSigs.length) {
           if (itemSigs[i] === renderedDetail.itemSigs[i]) continue;
           const prevEl = itemsHost.children[i];
-          const wasOpen = prevEl && prevEl.tagName === 'DETAILS' && prevEl.open;
-          const nextEl = makeDetailElement(renderDetailItemHtml(d.items[i]));
-          if (nextEl) {
-            if (wasOpen && nextEl.tagName === 'DETAILS') nextEl.open = true;
-            prevEl.replaceWith(nextEl);
-          }
+          const nextEl = makeDetailElement(renderDetailBlockHtml(blocks[i]));
+          if (nextEl && prevEl) replaceDetailBlock(prevEl, nextEl);
         } else {
-          const nextEl = makeDetailElement(renderDetailItemHtml(d.items[i]));
+          const nextEl = makeDetailElement(renderDetailBlockHtml(blocks[i]));
           if (nextEl) itemsHost.appendChild(nextEl);
         }
       }
+      // 結論文字被併入「執行過程」時區塊數會變少，移除多出的尾端區塊
+      while (itemsHost.children.length > blocks.length) itemsHost.lastElementChild.remove();
       renderedDetail.itemSigs = itemSigs;
       if (atBottom) body.scrollTop = body.scrollHeight;
       return;
@@ -3768,6 +4152,14 @@ async function loadDetail(id, scrollTop) {
       ).join('')}</div>
     </div>`);
   }
+  if (Array.isArray(d.diffs) && d.diffs.length) {
+    parts.push(`<div class="detail-diagrams-bar detail-diffs-bar">
+      <div class="detail-diagrams-label">${ico('file-diff', 'ico-xs')}<span>本回合 Git Diff 節點（${d.diffs.length}）</span></div>
+      <div class="detail-diagrams-list">${d.diffs.map(df =>
+        `<button type="button" class="detail-diag-chip" data-diag-jump="${esc(df.id)}" title="切換檢視：${esc((df.paths || []).join(', '))}"><span class="diff-badge">DIFF</span><span class="diag-chip-title">${esc(df.title)}</span><span class="diff-stat-mini"><span class="add">+${df.totalAdditions || 0}</span><span class="del">-${df.totalDeletions || 0}</span></span></button>`
+      ).join('')}</div>
+    </div>`);
+  }
   if (Array.isArray(d.diagrams) && d.diagrams.length) {
     parts.push(`<div class="detail-diagrams-bar">
       <div class="detail-diagrams-label">${ico('workflow', 'ico-xs')}<span>本回合產出的 Archify 說明圖（${d.diagrams.length}）</span></div>
@@ -3777,7 +4169,7 @@ async function loadDetail(id, scrollTop) {
     </div>`);
   }
   if (d.items.length) {
-    parts.push(`<div class="detail-items">${d.items.map(renderDetailItemHtml).join('')}</div>`);
+    parts.push(`<div class="detail-items">${blocks.map(renderDetailBlockHtml).join('')}</div>`);
   } else if (d.kind !== 'root') {
     const emptyMsg = d.kind === 'subagent'
       ? (d.subagentStatus === 'running' ? '（子代理正在執行中，步驟會即時更新…）' : '（找不到這個子代理的詳細執行紀錄）')
@@ -3797,6 +4189,8 @@ function sideCardTreeSig(t) {
   if (!t) return '';
   if (t.kind === 'diagram') return `d:${t.id}:${t.exists ? 1 : 0}:${t.hasSvg ? 1 : 0}:${Math.floor(t.mtimeMs || 0)}:${t.text || ''}`;
   if (t.kind === 'artifact') return `a:${t.id}:${t.exists ? 1 : 0}:${Math.floor(t.mtimeMs || 0)}:${t.text || ''}`;
+  if (t.kind === 'diff') return `df:${t.id}:${t.diffOk ? 1 : 0}:${t.changedCount || 0}:${t.totalAdditions || 0}:${t.totalDeletions || 0}:${t.refLabel || ''}`;
+  if (t.kind === 'explore') return `e:${t.id}:${t.exploreStatus || ''}:${t.updatedAt || ''}:${t.exploreError || ''}:${(t.exploreSummary || '').length}`;
   if (t.kind === 'summary') return `s:${t.id}:${t.summaryStatus || ''}:${t.updatedAt || ''}:${t.summaryError || ''}:${(t.summaryItems || []).length}:${(t.summaryLinks || []).join(',')}`;
   // 對話節點：已載入的摘要清單變動時也要刷新詳情
   return `l:${t.id}:${loadedSummariesFor(t.id).join(',')}:${skillsOfTurn(t).join(',')}:${(t.skillsUsed || []).join(',')}`;
@@ -4071,6 +4465,22 @@ document.addEventListener('pointerdown', (e) => {
 });
 window.addEventListener('resize', () => setDetailMoreOpen(false));
 $('detailBody').addEventListener('scroll', () => setDetailMoreOpen(false), { passive: true });
+// 執行過程：點旁白右側的工具次數徽章展開／收合該段工具；整段收合狀態記成全域偏好
+$('detailBody').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-step-toggle]');
+  if (!btn) return;
+  e.preventDefault();
+  const k = btn.dataset.stepToggle;
+  const open = !openDetailSteps.has(k);
+  if (open) openDetailSteps.add(k); else openDetailSteps.delete(k);
+  btn.setAttribute('aria-expanded', String(open));
+  const list = btn.closest('.proc-step') && btn.closest('.proc-step').querySelector('.step-tools');
+  if (list) list.classList.toggle('hidden', !open);
+});
+$('detailBody').addEventListener('toggle', (e) => {
+  if (!e.target.matches || !e.target.matches('details.proc-group') || !e.isTrusted) return;
+  try { localStorage.setItem(PROC_OPEN_KEY, e.target.open ? '1' : '0'); } catch { /* 忽略 */ }
+}, true);
 window.addEventListener('beforeunload', () => { if (annState.dirty) saveAnnot(); });
 
 async function loadTags() {
@@ -4306,6 +4716,8 @@ function openDiagramModal(id) {
   $('diagModalOpenTab').href = diagramUrl(id, 'open', { mtimeMs: turn.mtimeMs });
   $('diagModalMd').classList.add('hidden');
   $('diagModalMd').innerHTML = '';
+  $('diagModalDiff').classList.add('hidden');
+  $('diagModalDiff').innerHTML = '';
   const frame = $('diagModalFrame');
   frame.classList.remove('hidden');
   frame.setAttribute('sandbox', 'allow-scripts allow-downloads allow-popups allow-forms allow-modals');
@@ -4347,6 +4759,8 @@ function openArtifactModal(id) {
   $('diagModalCopy').querySelector('span').textContent = isHtml ? '複製寄信用' : '複製 Markdown';
   const frame = $('diagModalFrame');
   const mdBox = $('diagModalMd');
+  $('diagModalDiff').classList.add('hidden');
+  $('diagModalDiff').innerHTML = '';
   if (isHtml) {
     $('diagModalOpenTab').classList.remove('hidden');
     $('diagModalOpenTab').href = artifactUrl(id, 'open', { mtimeMs: turn.mtimeMs });
@@ -4365,10 +4779,181 @@ function openArtifactModal(id) {
   if (!diagramDialog.open) diagramDialog.showModal();
 }
 
+function renderDiffFileBlock(f, idx, scopePrefix) {
+  const st = f.status || 'M';
+  const stCls = st === 'A' || st === 'U' ? 'add' : (st === 'D' ? 'del' : (st === 'unchanged' ? 'none' : 'mod'));
+  const stLbl = st === 'unchanged' ? '無變更' : (st === 'U' ? 'NEW' : st);
+  const statHtml = f.binary
+    ? '<span class="muted">二進位檔案</span>'
+    : (st === 'unchanged'
+      ? '<span class="muted">目前無差異</span>'
+      : `<span class="add">+${f.additions || 0}</span><span class="del">-${f.deletions || 0}</span>`);
+  let bodyHtml = '';
+  if (f.binary) {
+    bodyHtml = '<div class="diff-empty-note">（二進位檔案不顯示逐行差異）</div>';
+  } else if (st === 'unchanged' || !Array.isArray(f.hunks) || !f.hunks.length) {
+    bodyHtml = '<div class="diff-empty-note">（這個檔案在指定範圍內目前沒有差異）</div>';
+  } else {
+    bodyHtml = `<div class="diff-hunks">${f.hunks.map(h => `
+      <div class="diff-hunk-head">${esc(h.header || '')}</div>
+      <div class="diff-lines">${(h.lines || []).map(ln => {
+        const cls = ln.t === 'add' ? 'add' : (ln.t === 'del' ? 'del' : (ln.t === 'meta' ? 'meta' : 'ctx'));
+        const mark = ln.t === 'add' ? '+' : (ln.t === 'del' ? '-' : (ln.t === 'meta' ? '' : ' '));
+        return `<div class="diff-line ${cls}"><span class="diff-ln">${ln.old ?? ''}</span><span class="diff-ln">${ln.new ?? ''}</span><span class="diff-mk">${mark}</span><span class="diff-code">${esc(ln.text || '')}</span></div>`;
+      }).join('')}</div>
+    `).join('')}</div>`;
+  }
+  const titleText = f.oldPath && f.oldPath !== f.path ? `${f.oldPath} → ${f.path}` : f.path;
+  return `<section class="diff-file-sec" id="${esc(`${scopePrefix}-f-${idx}`)}" data-diff-file-idx="${idx}">
+    <header class="diff-file-head">
+      <span class="diff-st ${stCls}">${esc(stLbl)}</span>
+      <span class="diff-file-path" title="${esc(titleText)}">${esc(titleText)}</span>
+      <span class="diff-fstat">${statHtml}</span>
+    </header>
+    ${bodyHtml}
+  </section>`;
+}
+
+function renderDiffViewerHtml(data, { modal = false, scopePrefix = 'df' } = {}) {
+  if (!data) return '<div class="muted">無法載入 Diff</div>';
+  if (!data.ok && data.error) {
+    return `<div class="detail-diag-missing">
+      ${ico('alert-triangle', 'ico')}
+      <div>${esc(data.error)}</div>
+      ${data.cwd ? `<code>${esc(data.cwd)}</code>` : ''}
+    </div>`;
+  }
+  const files = Array.isArray(data.files) ? data.files : [];
+  if (!files.length) {
+    return '<div class="muted">沒有可顯示的檔案路徑</div>';
+  }
+  const navHtml = files.map((f, idx) => {
+    const st = f.status || 'M';
+    const stCls = st === 'A' || st === 'U' ? 'add' : (st === 'D' ? 'del' : (st === 'unchanged' ? 'none' : 'mod'));
+    const stLbl = st === 'unchanged' ? '—' : st;
+    const base = f.path.split('/').pop() || f.path;
+    const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '';
+    return `<button type="button" class="diff-nav-item" data-diff-jump-target="${esc(`${scopePrefix}-f-${idx}`)}" title="${esc(f.path)}">
+      <span class="diff-st ${stCls}">${esc(stLbl)}</span>
+      <span class="diff-nav-name"><span>${esc(base)}</span>${dir ? `<small>${esc(dir)}</small>` : ''}</span>
+      <span class="diff-fstat">${st === 'unchanged' ? '<span class="muted">0</span>' : `<span class="add">+${f.additions || 0}</span><span class="del">-${f.deletions || 0}</span>`}</span>
+    </button>`;
+  }).join('');
+  const sectionsHtml = files.map((f, idx) => renderDiffFileBlock(f, idx, scopePrefix)).join('');
+  const truncBanner = data.truncated ? '<div class="diff-trunc-banner">Diff 輸出超過 2 MB 上限，已截斷尾端內容。</div>' : '';
+  if (modal) {
+    return `<div class="diff-modal-layout">
+      <aside class="diff-modal-sidebar">
+        <div class="diff-sidebar-head">
+          <span>檔案（${files.length}）</span>
+          <span class="diff-stat-mini"><span class="add">+${data.totalAdditions || 0}</span><span class="del">-${data.totalDeletions || 0}</span></span>
+        </div>
+        <div class="diff-nav-list">${navHtml}</div>
+      </aside>
+      <div class="diff-modal-pane">${truncBanner}${sectionsHtml}</div>
+    </div>`;
+  }
+  return `<div class="diff-detail-layout">
+    ${files.length > 1 ? `<div class="diff-detail-nav">${navHtml}</div>` : ''}
+    ${truncBanner}
+    <div class="diff-detail-pane">${sectionsHtml}</div>
+  </div>`;
+}
+
+async function loadDetailDiff(id, { refresh = false } = {}) {
+  const body = $('detailBody');
+  const box = body && body.querySelector(`[data-diff-box="${CSS.escape(id)}"]`);
+  if (!box) return;
+  if (refresh) box.innerHTML = '<div class="muted">重新計算 Git Diff 中…</div>';
+  try {
+    const r = await fetch(diffUrl(id, 'json', { refresh, bust: refresh ? Date.now() : 0 }));
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    const curBox = $('detailBody').querySelector(`[data-diff-box="${CSS.escape(id)}"]`);
+    if (curBox && state.selected === id) {
+      curBox.innerHTML = renderDiffViewerHtml(data, { modal: false, scopePrefix: `det-${id}` });
+      const statEl = $('detailBody').querySelector(`[data-diff-summary-stat="${CSS.escape(id)}"]`);
+      if (statEl) {
+        statEl.innerHTML = `<span class="add">+${data.totalAdditions || 0}</span><span class="del">-${data.totalDeletions || 0}</span>`;
+      }
+    }
+    if (refresh) toast('已重新載入最新 Git Diff', 1800);
+  } catch (err) {
+    const curBox = $('detailBody').querySelector(`[data-diff-box="${CSS.escape(id)}"]`);
+    if (curBox) curBox.innerHTML = `<div class="muted">讀取 Git Diff 失敗：${esc(err.message)}</div>`;
+  }
+}
+
+async function copyDiffContent(id) {
+  if (!state.current || !state.tree) return;
+  try {
+    const r = await fetch(diffUrl(id, 'raw', { refresh: false, bust: Date.now() }));
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const raw = await r.text();
+    if (!raw.trim()) {
+      toast('目前沒有可複製的 Diff 內容', 2200);
+      return;
+    }
+    await navigator.clipboard.writeText(raw);
+    toast('已複製 Unified Diff', 2000);
+  } catch (err) {
+    toast(`複製 Diff 失敗：${err.message || err}`, 3200);
+  }
+}
+
+async function loadModalDiff(id, { refresh = false } = {}) {
+  const box = $('diagModalDiff');
+  box.innerHTML = '<div class="diff-modal-loading muted">載入 Git Diff 中…</div>';
+  try {
+    const r = await fetch(diffUrl(id, 'json', { refresh, bust: refresh ? Date.now() : 0 }));
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    if (activeModal.kind === 'diff' && activeModal.id === id) {
+      $('diagModalPath').textContent = `${data.refLabel || 'HEAD'} · +${data.totalAdditions || 0} -${data.totalDeletions || 0} · ${(data.files || []).length} 個檔案`;
+      box.innerHTML = renderDiffViewerHtml(data, { modal: true, scopePrefix: `mod-${id}` });
+    }
+  } catch (err) {
+    box.innerHTML = `<div class="diff-modal-loading muted">讀取 Git Diff 失敗：${esc(err.message)}</div>`;
+  }
+}
+
+function openDiffModal(id) {
+  if (!state.current || !state.tree) return;
+  const turn = findTurn(id);
+  if (!turn || turn.kind !== 'diff') return;
+  activeModal = { kind: 'diff', id, artifactType: '' };
+  $('diagModalTitle').textContent = (turn.ann && turn.ann.title) || turn.text || 'Git Diff';
+  $('diagModalType').textContent = 'DIFF';
+  $('diagModalType').className = 'diff-badge';
+  $('diagModalPath').textContent = `${turn.refLabel || 'HEAD'} · +${turn.totalAdditions || 0} -${turn.totalDeletions || 0}`;
+  $('diagModalPath').title = (turn.paths || []).join('\n');
+  $('diagModalCopy').classList.remove('hidden');
+  $('diagModalCopy').querySelector('span').textContent = '複製 Diff';
+  $('diagModalOpenTab').classList.add('hidden');
+  const frame = $('diagModalFrame');
+  frame.classList.add('hidden');
+  frame.src = 'about:blank';
+  $('diagModalMd').classList.add('hidden');
+  $('diagModalMd').innerHTML = '';
+  const diffBox = $('diagModalDiff');
+  diffBox.classList.remove('hidden');
+  loadModalDiff(id, { refresh: false });
+  if (!diagramDialog.open) diagramDialog.showModal();
+}
+
+$('diagModalDiff').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-diff-jump-target]');
+  if (!btn) return;
+  const target = document.getElementById(btn.dataset.diffJumpTarget);
+  if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
 $('diagModalClose').addEventListener('click', () => diagramDialog.close());
 $('diagModalCopy').addEventListener('click', () => {
   if (activeModal.kind === 'artifact' && activeModal.id) {
     copyArtifactContent(activeModal.id, activeModal.artifactType === 'html' ? 'default' : 'raw');
+  } else if (activeModal.kind === 'diff' && activeModal.id) {
+    copyDiffContent(activeModal.id);
   }
 });
 $('diagModalRefresh').addEventListener('click', () => {
@@ -4384,12 +4969,15 @@ $('diagModalRefresh').addEventListener('click', () => {
     } else {
       loadModalMd(activeModal.id, bust);
     }
+  } else if (activeModal.kind === 'diff') {
+    loadModalDiff(activeModal.id, { refresh: true });
   }
 });
 diagramDialog.addEventListener('close', () => {
   activeModal = { kind: '', id: '', artifactType: '' };
   $('diagModalFrame').src = 'about:blank';
   $('diagModalMd').innerHTML = '';
+  $('diagModalDiff').innerHTML = '';
 });
 
 $('detailBody').addEventListener('click', async (e) => {
@@ -4412,6 +5000,27 @@ $('detailBody').addEventListener('click', async (e) => {
   const artExpandBtn = e.target.closest('[data-art-expand]');
   if (artExpandBtn) {
     openArtifactModal(artExpandBtn.dataset.artExpand);
+    return;
+  }
+  const diffExpandBtn = e.target.closest('[data-diff-expand]');
+  if (diffExpandBtn) {
+    openDiffModal(diffExpandBtn.dataset.diffExpand);
+    return;
+  }
+  const diffRefreshBtn = e.target.closest('[data-diff-refresh]');
+  if (diffRefreshBtn) {
+    await loadDetailDiff(diffRefreshBtn.dataset.diffRefresh, { refresh: true });
+    return;
+  }
+  const diffCopyBtn = e.target.closest('[data-diff-copy]');
+  if (diffCopyBtn) {
+    await copyDiffContent(diffCopyBtn.dataset.diffCopy);
+    return;
+  }
+  const diffJumpBtn = e.target.closest('[data-diff-jump-target]');
+  if (diffJumpBtn) {
+    const target = document.getElementById(diffJumpBtn.dataset.diffJumpTarget);
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
   const artSaveSkill = e.target.closest('[data-art-save-skill]');
@@ -4686,8 +5295,12 @@ async function formatLoadSourceText(srcId) {
 async function buildLoadedPrompt(turnId) {
   const ids = loadedSummariesFor(turnId);
   const blocks = (await Promise.all(ids.map(id => formatLoadSourceText(id).catch(() => '')))).filter(Boolean);
+  if (window.SMKnowledge && typeof window.SMKnowledge.buildExtraLoadedBlocks === 'function') {
+    const extra = await window.SMKnowledge.buildExtraLoadedBlocks(turnId).catch(() => []);
+    for (const b of extra) if (b) blocks.push(b);
+  }
   if (!blocks.length) return '';
-  return `以下是先前整理好的重點與結論，請作為接下來對話的背景脈絡：\n\n${blocks.join('\n\n')}`;
+  return `以下是先前整理好的重點、知識卡與架構決策，請作為接下來對話的背景脈絡：\n\n${blocks.join('\n\n')}`;
 }
 
 // 超過門檻的內容先開預覽視窗讓使用者確認或刪改；回傳最終文字，取消則回傳 null
@@ -4950,22 +5563,23 @@ function renderConclDrawer() {
     const n = state.lastNodes.find(x => x.id === id);
     return n && n.branchColor !== undefined && n.branchColor !== '' ? n.branchColor : '';
   };
-  const sig = (state.current ? state.current.key : '') + '|' + drawerTab + '|' + state.selected + '|' + conclOpen + '|' + (state.loadHoverSumId || '') + '|'
+  const isKnowledge = box.classList.contains('tab-knowledge');
+  const sig = (state.current ? state.current.key : '') + '|' + drawerTab + '|' + state.selected + '|' + conclOpen + '|' + (isKnowledge ? 1 : 0) + '|'
     + concls.map(t => `${t.id}:${turnDisplayTitle(t.id, '')}:${conclLinksOf(t).length}:${colorOf(t.id)}`).join('|') + '#'
     + (isSkill ? `${skillState.loaded ? 1 : 0}:` + skillsList.map(s => `${s.name}:${skillUsageCount(s.name)}:${skillUsedCount(s.name)}:${s.mtimeMs}`).join('|') : skillsList.length);
   if (sig === lastConclSig) return;
   lastConclSig = sig;
-  box.classList.toggle('open', conclOpen);
-  box.classList.toggle('tab-skill', isSkill);
+  box.classList.toggle('open', conclOpen || isKnowledge);
+  box.classList.toggle('tab-skill', isSkill && !isKnowledge);
   const items = isSkill ? skillsList : concls;
   box.classList.toggle('is-empty', !items.length);
-  $('conclToggle').setAttribute('aria-expanded', String(conclOpen && !isSkill));
-  $('skillToggle').setAttribute('aria-expanded', String(conclOpen && isSkill));
-  $('conclToggle').classList.toggle('is-active', !isSkill);
-  $('skillToggle').classList.toggle('is-active', isSkill);
+  $('conclToggle').setAttribute('aria-expanded', String(conclOpen && !isSkill && !isKnowledge));
+  $('skillToggle').setAttribute('aria-expanded', String(conclOpen && isSkill && !isKnowledge));
+  $('conclToggle').classList.toggle('is-active', !isKnowledge && conclOpen && !isSkill);
+  $('skillToggle').classList.toggle('is-active', !isKnowledge && conclOpen && isSkill);
   const chev = (active) => (active ? ico(conclOpen ? 'chevron-up' : 'chevron-down', 'ico-xs') : '');
-  $('conclToggle').innerHTML = `${ico('flag', 'ico-xs')}<span>結論</span><span class="concl-cnt">${concls.length || ''}</span>${chev(!isSkill)}`;
-  $('skillToggle').innerHTML = `${ico('zap', 'ico-xs')}<span>技能</span><span class="concl-cnt">${skillState.loaded ? (skillsList.length || '') : ''}</span>${chev(isSkill)}`;
+  $('conclToggle').innerHTML = `${ico('flag', 'ico-xs')}<span>結論</span><span class="concl-cnt">${concls.length || ''}</span>${chev(!isKnowledge && conclOpen && !isSkill)}`;
+  $('skillToggle').innerHTML = `${ico('zap', 'ico-xs')}<span>技能</span><span class="concl-cnt">${skillState.loaded ? (skillsList.length || '') : ''}</span>${chev(!isKnowledge && conclOpen && isSkill)}`;
   const overflow = items.length > CONCL_PER_VIEW;
   // 超過一頁（3 張）時，在第一張／最後一張卡上直接標示頭尾（循環時頭尾相接處一目了然）
   const edgeOf = (i) => (overflow ? (i === 0 ? ' is-head' : (i === items.length - 1 ? ' is-tail' : '')) : '');
@@ -5077,11 +5691,11 @@ function conclStep(dir) {
 }
 // 滑鼠滾輪：各家滾輪每格的 delta 差異很大（一般滾輪約 100、高精度滾輪與觸控板是一連串小值），
 // 因此累積到門檻才切換一張；切換後的冷卻期內吞掉慣性滾動，避免輕輕一碰就連跳好幾張。
-const CONCL_WHEEL_THRESHOLD = 100; // 累積多少滾動量才切換一張
-const CONCL_WHEEL_IDLE_MS = 250;   // 停頓超過這段時間就把累積量歸零
-const CONCL_WHEEL_LOCK_MS = 420;   // 切換後至少冷卻這麼久
-const CONCL_WHEEL_GESTURE_GAP_MS = 180; // 事件流中斷超過這段時間，才算「新的一次滾動」
-const CONCL_WHEEL_LOCK_MAX_MS = 900;    // 持續不斷地滾（含慣性）時，最多每這麼久前進一張
+const CONCL_WHEEL_THRESHOLD = 60;  // 累積多少滾動量才切換一張
+const CONCL_WHEEL_IDLE_MS = 180;   // 停頓超過這段時間就把累積量歸零
+const CONCL_WHEEL_LOCK_MS = 140;   // 切換後至少冷卻這麼久
+const CONCL_WHEEL_GESTURE_GAP_MS = 110; // 事件流中斷超過這段時間，才算「新的一次滾動」
+const CONCL_WHEEL_LOCK_MAX_MS = 260;    // 持續不斷地滾（含慣性）時，最多每這麼久前進一張
 let conclWheelAcc = 0;
 let conclWheelLast = 0;
 let conclWheelStepAt = -Infinity;
@@ -5142,8 +5756,8 @@ async function toggleConclusion(id, force) {
   }
 }
 
-$('conclToggle').addEventListener('click', () => onDrawerTabClick('concl'));
-$('skillToggle').addEventListener('click', () => onDrawerTabClick('skill'));
+$('conclToggle').addEventListener('click', () => { if (window.SMKnowledge) window.SMKnowledge.deactivate(); onDrawerTabClick('concl'); });
+$('skillToggle').addEventListener('click', () => { if (window.SMKnowledge) window.SMKnowledge.deactivate(); onDrawerTabClick('skill'); });
 loadSkills();
 $('conclList').addEventListener('click', (e) => {
   const off = e.target.closest('[data-concl-off]');
@@ -5168,15 +5782,26 @@ $('conclList').addEventListener('pointerover', (e) => {
   if (document.body.classList.contains('hud-linking')) return;  // 拖曳中不重繪，避免換掉拖曳來源元素
   const card = e.target.closest('.concl-card[data-concl-id]');
   const id = card ? card.dataset.conclId : null;
-  if ((state.loadHoverSumId || null) === id) return;
-  state.loadHoverSumId = id;
-  renderTree();
+  setLoadHover(id);
 });
-$('conclList').addEventListener('pointerleave', () => {
-  if (!state.loadHoverSumId) return;
-  state.loadHoverSumId = null;
-  renderTree();
-});
+$('conclList').addEventListener('pointerleave', () => setLoadHover(null));
+
+// 摘要／結論的載入連線 hover 強調：只切換相關 SVG 元素與結論卡的 class，不觸發 renderTree 與整個連線 SVG 重建
+function setLoadHover(id) {
+  const next = id || null;
+  const prev = state.loadHoverSumId || null;
+  if (next === prev) return;
+  state.loadHoverSumId = next;
+  const toggleFor = (srcId, on) => {
+    if (!srcId) return;
+    const sel = `[data-load-src="${CSS.escape(srcId)}"]`;
+    elEdges.querySelectorAll(`path.load-edge${sel}, circle.load-dot${sel}`).forEach(el => el.classList.toggle('is-hot', on));
+    document.querySelectorAll(`#conclList .concl-card[data-concl-id="${CSS.escape(srcId)}"]`)
+      .forEach(el => el.classList.toggle('on', on || state.selected === srcId));
+  };
+  toggleFor(prev, false);
+  toggleFor(next, true);
+}
 
 function renderSummaryLoadSection(sumId) {
   const links = summaryLinksOf(sumId);
@@ -5546,16 +6171,9 @@ $('detailSkillBtn').addEventListener('click', (e) => {
 // 滑過摘要節點時強調它的載入連線
 $('nodes').addEventListener('pointerover', (e) => {
   const el = e.target.closest('.node.summary.has-loads');
-  const next = el ? el.dataset.id : null;
-  if (next === (state.loadHoverSumId || null)) return;
-  state.loadHoverSumId = next;
-  renderTree();
+  setLoadHover(el ? el.dataset.id : null);
 });
-$('nodes').addEventListener('pointerleave', () => {
-  if (!state.loadHoverSumId) return;
-  state.loadHoverSumId = null;
-  renderTree();
-});
+$('nodes').addEventListener('pointerleave', () => setLoadHover(null));
 
 // ---- 從摘要節點的連結埠拖拉 Path，放到對話節點上完成「載入」 ----
 (() => {
@@ -5894,6 +6512,19 @@ if (elEdges) {
   window.TermPanel.init({
     post,
     onNotify: toast,
+    onSummarizeTab: async (meta) => {
+      if (!meta || !meta.groupKey) return;
+      if (!state.current || state.current.key !== meta.groupKey) {
+        const g = state.groups.find(x => x.key === meta.groupKey);
+        if (!g) { toast('找不到這個分頁所屬的對話'); return; }
+        await openGroup(g, { autoTerm: false });
+      }
+      const tid = (meta.anchorTurnId && findTurn(meta.anchorTurnId))
+        ? meta.anchorTurnId
+        : (state.tree && state.tree.latest && state.tree.latest.leaf);
+      if (tid) triggerSummary(tid);
+      else toast('找不到可供 AI 整理的對話節點');
+    },
     onTermsChange: (map, activeMeta) => {
       const prevActive = state.activeTerm;
       state.termLiveGroups = map;
@@ -5979,4 +6610,68 @@ if (elEdges) {
       if (state.current) connectGroupStream();
     }
   });
+
+  // 暴露輕量橋接介面給 public/knowledge.js（知識卡／ADR／多名詞探索模組）
+  window.SMBridge = {
+    getState: () => state,
+    findTurn,
+    isConvTurn,
+    turnDisplayTitle,
+    groupUrl,
+    post,
+    toast,
+    esc,
+    ico,
+    renderMd: md,
+    confirmLongPaste,
+    refreshTree: () => { state.lastTreeVisualSig = ''; renderTree(); },
+    closeConclTabs: () => {
+      setConclDrawerOpen(false);
+      lastConclSig = null;
+      $('conclToggle').classList.remove('is-active');
+      $('skillToggle').classList.remove('is-active');
+      renderConclDrawer();
+    },
+    openHtmlModal: (title, subtitle, embedUrl, openUrl) => {
+      const dlg = $('diagModal');
+      if (!dlg) return;
+      $('diagModalTitle').textContent = title || '互動圖表';
+      $('diagModalPath').textContent = subtitle || '';
+      $('diagModalCopy').classList.add('hidden');
+      $('diagModalMd').classList.add('hidden');
+      const frame = $('diagModalFrame');
+      frame.classList.remove('hidden');
+      frame.src = embedUrl;
+      const openTab = $('diagModalOpenTab');
+      if (openUrl) { openTab.href = openUrl; openTab.classList.remove('hidden'); }
+      else openTab.classList.add('hidden');
+      $('diagModalRefresh').onclick = () => { frame.src = embedUrl + (embedUrl.includes('?') ? '&' : '?') + '_t=' + Date.now(); };
+      if (!dlg.open) dlg.showModal();
+    },
+    openNewDeepDive: async (promptText) => {
+      const cwd = (state.tree && state.tree.cwd) || (state.current && state.current.cwd) || '';
+      const source = (state.tree && state.tree.source) || (state.current && state.current.source) || 'claude';
+      const engine = source === 'agy' ? 'agy' : 'claude';
+      try {
+        const res = await post('/api/terminals', { engine, cwd });
+        if (res && res.id && window.TermPanel) {
+          window.TermPanel.openOrFocus(res, { focus: true });
+          if (promptText) {
+            const p = await window.TermPanel.pasteWhenReady(res.id, promptText);
+            if (!p || !p.ok) {
+              try { await navigator.clipboard.writeText(promptText); } catch { /* ignore */ }
+              toast('新終端機已開啟；前導脈絡已複製到剪貼簿，請直接貼上送出', 4000);
+            } else {
+              toast('已開啟乾淨新對話並帶入前導脈絡（未自動送出）', 3200);
+            }
+          }
+        }
+      } catch (err) {
+        toast('開啟深入探索終端機失敗：' + err.message, 4500);
+      }
+    },
+  };
+  if (window.SMKnowledge && typeof window.SMKnowledge.init === 'function') {
+    window.SMKnowledge.init();
+  }
 })();

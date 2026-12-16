@@ -50,4 +50,33 @@ describe('assemble: 葉節點開立第一個分支的 forkedBranch 偵測', () =
     assert.equal(n3.forkedBranch, true, '葉節點分岔出的第一個分支首節點應標記 forkedBranch=true');
     assert.equal(n4.forkedBranch, false, '分支上的後續延伸節點應維持 forkedBranch=false');
   });
+
+  it('葉節點曾開立空分支（未發言就關閉）後，原主線接續產生的節點不應被誤判為 forkedBranch', async () => {
+    const fOrig = path.join(tmpDir, 'sess-main-resume.jsonl');
+    const baseLines = [
+      { type: 'user', uuid: 'm1', parentUuid: null, timestamp: '2026-12-09T02:00:00Z', sessionId: 'sess-main-resume', cwd: tmpDir, message: { role: 'user', content: '主線第一題' } },
+      { type: 'assistant', uuid: 'ma1', parentUuid: 'm1', timestamp: '2026-12-09T02:01:00Z', sessionId: 'sess-main-resume', cwd: tmpDir, message: { id: 'mm1', content: [{ type: 'text', text: '主線回答一' }] } },
+    ];
+    fs.writeFileSync(fOrig, baseLines.map(x => JSON.stringify(x)).join('\n') + '\n', 'utf8');
+
+    const sOrig = new SessionState(fOrig);
+    await sOrig.updateAsync();
+
+    // 開立分支但不輸入任何訊息
+    const emptyFork = await forkSession(sOrig, 'm1');
+    const sEmptyFork = new SessionState(emptyFork.file);
+    await sEmptyFork.updateAsync();
+
+    // 原主線繼續接續對話
+    const contLines = [
+      { type: 'user', uuid: 'm2', parentUuid: 'ma1', timestamp: '2026-12-09T02:05:00Z', sessionId: 'sess-main-resume', cwd: tmpDir, message: { role: 'user', content: '主線接續第二題' } },
+      { type: 'assistant', uuid: 'ma2', parentUuid: 'm2', timestamp: '2026-12-09T02:06:00Z', sessionId: 'sess-main-resume', cwd: tmpDir, message: { id: 'mm2', content: [{ type: 'text', text: '主線回答二' }] } },
+    ];
+    fs.appendFileSync(fOrig, contLines.map(x => JSON.stringify(x)).join('\n') + '\n', 'utf8');
+    await sOrig.updateAsync();
+
+    const assembled = assemble([sOrig, sEmptyFork]);
+    const nm2 = assembled.out.find(t => t.id === 'm2');
+    assert.equal(nm2.forkedBranch, false, '原主線接續節點不應因殘留空分岔而被標記為 forkedBranch');
+  });
 });

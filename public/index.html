@@ -134,11 +134,28 @@
       <div class="concl-tabs" role="group" aria-label="抽屜內容">
         <button type="button" id="conclToggle" class="concl-tab" aria-expanded="false" aria-controls="conclBody" title="結論抽屜：把有價值的節點放進來，再從這裡拉 Path 載入到其他節點"></button>
         <button type="button" id="skillToggle" class="concl-tab skill-tab" aria-expanded="false" aria-controls="conclBody" title="技能：從這裡拉 Path 到對話節點，接續或開新分支時會以 /技能名稱 帶入（讀取 ~/.claude/skills）"></button>
+        <button type="button" id="cardToggle" class="concl-tab card-tab" aria-expanded="false" aria-controls="knowledgeBody" title="知識卡：瀏覽、搜尋 Obsidian 知識卡（收件匣 Inbox/ 與正式卡 Concepts/），按「＋ 記一筆」或 Alt+K 快速記下目前對話"></button>
+        <button type="button" id="adrToggle" class="concl-tab adr-tab" aria-expanded="false" aria-controls="knowledgeBody" title="ADR：唯讀掛載目前專案的架構決策文件（支援 metis-platform 與自訂路徑）"></button>
       </div>
       <div id="conclBody" class="concl-body">
         <button type="button" id="conclPrev" class="concl-nav prev" aria-label="結論列向左捲動" title="向左捲動" tabindex="-1"></button>
         <div id="conclList" class="concl-list"></div>
         <button type="button" id="conclNext" class="concl-nav next" aria-label="結論列向右捲動" title="向右捲動" tabindex="-1"></button>
+      </div>
+      <div id="knowledgeBody" class="knowledge-body hidden" aria-label="知識卡與 ADR 面板">
+        <div class="kn-bar">
+          <input type="search" id="knSearch" class="kn-search" placeholder="搜尋標題、一句話定位或標籤…" aria-label="搜尋知識卡或 ADR">
+          <div id="knFilters" class="kn-filters" role="group" aria-label="狀態篩選"></div>
+          <div class="kn-bar-acts">
+            <button type="button" id="knAddCardBtn" class="mini primary" title="記到 Obsidian（Alt+K）：會附上目前選取節點的對話，填標題按 Enter 就存到收件匣">＋ 記一筆</button>
+            <button type="button" id="knPasteModeBtn" class="mini kn-quiet" title="把卡片拖進終端機或按「貼進終端機」時要貼什麼：精簡內容（省 token）或只貼檔案路徑">貼入：精簡</button>
+            <button type="button" id="knAdrZhBtn" class="mini hidden" title="為尚無中文摘要的 ADR 產生中文標題與一句話摘要">產生中文摘要</button>
+            <button type="button" id="knProjMapsBtn" class="mini hidden" title="檢視此專案在 Obsidian ProjectMaps 的互動架構地圖">專案地圖</button>
+            <button type="button" id="knSettingsBtn" class="mini" title="設定 Obsidian Vault 路徑與專案 ADR 目錄">設定</button>
+          </div>
+        </div>
+        <div id="knList" class="kn-list" role="list"></div>
+        <div id="knListMore" class="kn-list-more muted hidden" role="status"></div>
       </div>
     </section>
     <div id="empty" class="empty">選擇左側的對話，或按「新對話」啟動終端機。</div>
@@ -254,6 +271,15 @@
       <div class="term-ctx-acts">
       </div>
     </div>
+    <div id="termHibBanner" class="term-hib-banner hidden" role="status" aria-live="polite">
+      <span id="termHibBadge" class="term-hib-badge">已休眠</span>
+      <span id="termHibText" class="term-hib-text"></span>
+      <div class="term-hib-acts">
+        <button type="button" id="termHibWakeBtn" class="mini term-hib-wake">喚醒續聊</button>
+        <button type="button" id="termHibSumBtn" class="mini term-hib-sum hidden" title="以輕量模型整理重點摘要，開新對話接續更省 Token">AI 整理</button>
+        <button type="button" id="termHibCloseBtn" class="mini term-hib-close" title="關閉這個已休眠分頁（畫布上的對話紀錄仍會保留）">關閉分頁</button>
+      </div>
+    </div>
     <div class="term-body">
       <div id="termStage" class="term-stage"></div>
       <div id="termEmpty" class="term-empty">
@@ -301,6 +327,15 @@
   <button type="button" role="menuitem" id="detailSkillBtn" class="dm-item hidden" title="存成技能：讓 AI 把這條支線做得好的方法整理成 Claude Code Skill（SKILL.md），確認後寫入，之後可從技能頁籤拖拉套用" aria-haspopup="dialog">
     <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>
     <span>存成技能…</span>
+  </button>
+  <button type="button" role="menuitem" id="detailVaultBtn" class="dm-item" title="記到 Obsidian（Alt+K）：存成卡片（先丟收件匣）、補充既有卡、記一個名詞或待查／待問" aria-haspopup="dialog">
+    <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></svg>
+    <span>存成知識卡…</span>
+    <kbd class="kn-kbd">Alt+K</kbd>
+  </button>
+  <button type="button" role="menuitem" id="detailExploreBtn" class="dm-item" title="多名詞探索：一次拆開了解多個名詞，先查有沒有記過，再自動選最省 token 的方式平行解釋" aria-haspopup="dialog">
+    <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>
+    <span>多名詞探索…</span>
   </button>
   <button type="button" role="menuitem" id="detailBranchBtn" class="dm-item hidden" title="從這個節點開新分支並在終端機接續">
     <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></svg>
@@ -531,7 +566,7 @@
     <p id="costConfirmTip" class="nd-hint muted"></p>
     <label id="costConfirmDismissWrap" class="cost-dismiss" hidden>
       <input type="checkbox" id="costConfirmDismiss">
-      <span>不再提示（節點上的「從這裡分岔較省」標籤仍會保留）</span>
+      <span id="costConfirmDismissLabel">不再提示（節點上的「從這裡分岔較省」標籤仍會保留）</span>
     </label>
     <div class="nd-foot">
       <button type="submit" id="costConfirmCancel" value="cancel">取消</button>
@@ -570,16 +605,210 @@
   <div class="diag-modal-body">
     <iframe id="diagModalFrame" class="diag-modal-frame" title="互動預覽" sandbox="allow-scripts allow-downloads allow-popups allow-forms allow-modals"></iframe>
     <div id="diagModalMd" class="diag-modal-md md hidden"></div>
+    <div id="diagModalDiff" class="diag-modal-diff hidden"></div>
   </div>
 </dialog>
 
-<script src="vendor/marked.js"></script>
-<script src="vendor/purify.js"></script>
-<script src="vendor/xterm.js"></script>
-<script src="vendor/xterm-fit.js"></script>
-<script src="vendor/xterm-links.js"></script>
-<script src="icons.js"></script>
-<script src="terminal.js"></script>
-<script src="app.js"></script>
+<!-- 知識卡 / ADR 互動閱讀彈窗 -->
+<dialog id="knReaderDialog" class="kn-dialog kn-reader-dialog" aria-labelledby="knReaderTitle">
+  <div class="kn-dialog-head">
+    <div class="kn-reader-head-left">
+      <button type="button" id="knReaderBack" class="mini hidden" title="返回上一張知識卡">← 返回</button>
+      <span id="knReaderBadge" class="kn-status-badge"></span>
+      <select id="knReaderStatusSelect" class="kn-status-select hidden" aria-label="切換知識卡狀態" title="直接切換此知識卡的成熟度狀態（即時寫回 Obsidian frontmatter）">
+        <option value="seedling">🌱 初稿（seedling）</option>
+        <option value="growing">🌿 成長中（growing）</option>
+        <option value="evergreen">🌲 成熟（evergreen）</option>
+      </select>
+      <h2 id="knReaderTitle" class="kn-dialog-title">知識卡</h2>
+    </div>
+    <div class="kn-reader-acts">
+      <div id="knReaderLang" class="kn-lang-toggle hidden" role="group" aria-label="ADR 閱讀語言">
+        <button type="button" data-kn-lang="zh" aria-pressed="false" title="中文（AI 翻譯，第一次需產生並快取）">中</button>
+        <button type="button" data-kn-lang="en" aria-pressed="false" title="英文原文">英</button>
+      </div>
+      <button type="button" id="knReaderRename" class="mini hidden" title="重新命名這張知識卡（同步更新檔名與標題）">改名</button>
+      <button type="button" id="knReaderInteractive" class="mini hidden" title="直接檢視對應的 Interactive Archify 互動圖">互動圖</button>
+      <button type="button" id="knReaderReview" class="mini hidden" title="更新 last_review 為今天，配合 Obsidian 複習.base">已複習</button>
+      <button type="button" id="knReaderPaste" class="mini" title="貼進下方終端機（不會自動送出）；貼的是精簡內容或檔案路徑，可在抽屜的「貼入：」切換">貼進終端機</button>
+      <a id="knReaderObsidian" class="mini diag-link-btn hidden" href="#" title="在 Obsidian 中開啟此檔案">Obsidian 開啟</a>
+      <button type="button" id="knReaderClose" class="icon-btn" aria-label="關閉閱讀視窗" title="關閉">✕</button>
+    </div>
+  </div>
+  <div id="knReaderRenameBar" class="kn-rename-bar hidden">
+    <input type="text" id="knReaderRenameInput" class="nd-cwd" placeholder="輸入新的知識卡名稱…" aria-label="新的知識卡名稱">
+    <button type="button" id="knReaderRenameSave" class="mini primary">儲存名稱</button>
+    <button type="button" id="knReaderRenameCancel" class="mini">取消</button>
+  </div>
+  <div id="knReaderMeta" class="kn-reader-meta muted"></div>
+  <div id="knReaderBody" class="kn-reader-body md"></div>
+</dialog>
+
+<!-- 知識庫與 ADR 路徑設定彈窗 -->
+<dialog id="knSettingsDialog" class="kn-dialog" aria-labelledby="knSettingsTitle">
+  <form method="dialog" id="knSettingsForm" class="kn-form">
+    <div class="kn-dialog-head">
+      <h2 id="knSettingsTitle" class="kn-dialog-title">知識卡與 ADR 路徑設定</h2>
+      <button type="button" id="knSettingsClose" class="icon-btn" aria-label="關閉設定">✕</button>
+    </div>
+    <div class="kn-form-body">
+      <label class="nd-label" for="knVaultInput">Obsidian Vault 路徑（含 Concepts/、Interactive/、Maps/）</label>
+      <input type="text" id="knVaultInput" class="nd-cwd" placeholder="例如 C:\Users\Bumble.Chuang\Notes">
+      <label class="nd-label" for="knAdrInput">目前專案的 ADR 目錄覆寫（留空則自動偵測 docs/03_architect_decision、docs/adr）</label>
+      <div id="knAdrRepoHint" class="muted kn-hint"></div>
+      <input type="text" id="knAdrInput" class="nd-cwd" placeholder="例如 docs/03_architect_decision 或絕對路徑">
+      <label class="nd-label" for="knPasteModeSelect">拖曳／貼入知識卡到終端機的預設模式</label>
+      <select id="knPasteModeSelect" class="nd-cwd">
+        <option value="compact">精簡脈絡模式（自動過濾白話類比、自測題與待釐清，最省 Token）</option>
+        <option value="path">檔案路徑引用模式（讓 CLI 自行讀取完整 .md 檔）</option>
+      </select>
+      <label class="kn-check" for="knAdrZhAutoInput">
+        <input type="checkbox" id="knAdrZhAutoInput">
+        <span>自動產生 ADR 中文摘要（開啟 ADR 頁籤時為缺少者自動產生，使用 Claude Haiku，會消耗少量 token）</span>
+      </label>
+    </div>
+    <div class="kn-dialog-foot">
+      <button type="button" id="knSettingsCancel" class="mini">取消</button>
+      <button type="submit" id="knSettingsSave" class="mini primary">儲存設定</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 記到 Obsidian 彈窗：先選「要記成什麼」（對齊 Notes/CLAUDE.md 記錄分級），預設是最快的「存到收件匣」 -->
+<dialog id="knCaptureDialog" class="kn-dialog kn-capture-dialog" aria-labelledby="knCaptureTitle">
+  <div class="kn-dialog-head">
+    <h2 id="knCaptureTitle" class="kn-dialog-title">記到 Obsidian</h2>
+    <button type="button" id="knCaptureClose" class="icon-btn" aria-label="關閉記錄視窗">✕</button>
+  </div>
+  <div class="kn-cap-intents" role="radiogroup" aria-label="要記成什麼">
+    <button type="button" role="radio" class="kn-cap-intent is-active" data-cap-intent="inbox" aria-checked="true" title="最快：填標題就存，附上這段對話原文，存到 Obsidian Inbox/（收件匣，之後再整理）">
+      <span class="kn-cap-intent-main">記成一張卡</span>
+      <span class="kn-cap-intent-sub">先丟收件匣 · Inbox/</span>
+    </button>
+    <button type="button" role="radio" class="kn-cap-intent" data-cap-intent="extend" aria-checked="false" title="把這段對話補進一張既有的正式卡：AI 起草補充內容，你確認後才寫入（卡片升為 growing）">
+      <span class="kn-cap-intent-main">補充到既有卡片</span>
+      <span class="kn-cap-intent-sub">AI 起草 · 升 growing</span>
+    </button>
+    <button type="button" role="radio" class="kn-cap-intent" data-cap-intent="glossary" aria-checked="false" title="公司縮寫或名詞，知道意思就夠：寫成 Maps/術語表.md 的一行">
+      <span class="kn-cap-intent-main">記一個名詞</span>
+      <span class="kn-cap-intent-sub">術語表一行</span>
+    </button>
+    <button type="button" role="radio" class="kn-cap-intent" data-cap-intent="todo" aria-checked="false" title="之後再查（Maps/待查.md）或只有同事知道、要問人（Maps/待問問題.md）">
+      <span class="kn-cap-intent-main">待查／待問</span>
+      <span class="kn-cap-intent-sub">之後再查或問同事</span>
+    </button>
+  </div>
+  <div id="knCapCtx" class="kn-cap-ctx">
+    <div id="knCapCtxNode" class="kn-cap-ctx-node"></div>
+    <div id="knCapScopeBox" class="kn-cap-inline" role="radiogroup" aria-label="要附上多少對話">
+      <label title="從對話開頭一路到這個節點"><input type="radio" name="knCapScope" value="branch" checked> 整條支線</label>
+      <label title="只附這個節點這一問一答"><input type="radio" name="knCapScope" value="turn"> 只有這一回合</label>
+      <label id="knCapScopeNoneWrap" title="不附對話內容，只存標題"><input type="radio" name="knCapScope" value="none"> 不附</label>
+    </div>
+  </div>
+  <div id="knCapConcept" class="kn-cap-pane">
+    <div id="knCapExistingRow" class="kn-cap-row hidden">
+      <label class="nd-label" for="knCapExisting">要補充哪一張卡</label>
+      <select id="knCapExisting" class="nd-cwd"><option value="">選一張卡…</option></select>
+    </div>
+    <div id="knCapTitleRow" class="kn-cap-row">
+      <label class="nd-label" for="knCapCardTitle">標題 <span class="muted kn-hint">（也是檔名，照你寫的存，不會被 AI 改名）</span></label>
+      <input type="text" id="knCapCardTitle" class="nd-cwd" placeholder="例如：Policy 是什麼？" enterkeyhint="done" autocomplete="off">
+    </div>
+    <div id="knCapAiRow" class="kn-cap-ai hidden">
+      <div id="knCapAiNote" class="kn-cap-ai-note"></div>
+      <label class="nd-label" for="knCapDirection">想讓 AI 聚焦什麼（選填）</label>
+      <input type="text" id="knCapDirection" class="nd-cwd" placeholder="例如：聚焦在權限模型與常見地雷" autocomplete="off">
+      <div class="kn-cap-inline">
+        <button type="button" id="knCapDraftBtn" class="mini">產生草稿</button>
+        <button type="button" id="knCapAiCancel" class="mini kn-linkish">改回只存收件匣</button>
+      </div>
+    </div>
+    <div id="knCapPreviewWrap" class="kn-cap-preview hidden">
+      <div id="knCapArchifyWrap" class="kn-cap-row hidden">
+        <label class="nd-label" for="knCapArchifySelect">一併收錄本支線的互動圖（存到 Interactive/）</label>
+        <select id="knCapArchifySelect" class="nd-cwd"><option value="">不附帶互動圖</option></select>
+      </div>
+      <label class="nd-label" for="knCapMarkdown">草稿預覽（確認後才會寫入，可直接修改）</label>
+      <textarea id="knCapMarkdown" class="kn-textarea" rows="12"></textarea>
+    </div>
+  </div>
+  <div id="knCapGlossary" class="kn-cap-pane hidden">
+    <label class="nd-label" for="knGlosTerm">名詞或縮寫</label>
+    <input type="text" id="knGlosTerm" class="nd-cwd" placeholder="例如：SDD、LF tag" autocomplete="off">
+    <label class="nd-label" for="knGlosDef">一句話說明</label>
+    <input type="text" id="knGlosDef" class="nd-cwd" placeholder="例如：Spec-Driven Development，先寫規格再實作" enterkeyhint="done" autocomplete="off">
+    <div class="muted kn-hint">會加到 Maps/術語表.md 的表格最後一行。</div>
+  </div>
+  <div id="knCapTodo" class="kn-cap-pane hidden">
+    <div class="kn-cap-inline" role="radiogroup" aria-label="待查或待問">
+      <label><input type="radio" name="knTodoKind" value="lookup" checked> 待查：查得到的 <span class="muted kn-hint">Maps/待查.md</span></label>
+      <label><input type="radio" name="knTodoKind" value="question"> 待問：只有同事知道 <span class="muted kn-hint">Maps/待問問題.md</span></label>
+    </div>
+    <label class="nd-label" for="knTodoText">要查／要問什麼</label>
+    <input type="text" id="knTodoText" class="nd-cwd" placeholder="例如：確認 Glue job 通知路由的權限設定" autocomplete="off">
+    <label class="nd-label" for="knTodoCtx">在什麼情境遇到（選填）</label>
+    <input type="text" id="knTodoCtx" class="nd-cwd" placeholder="例如：在追查 pam360_ingestion 失敗時遇到" enterkeyhint="done" autocomplete="off">
+  </div>
+  <div class="kn-dialog-foot">
+    <span id="knCapStatus" class="muted kn-status-msg" aria-live="polite"></span>
+    <button type="button" id="knCapAiBtn" class="mini" title="讓 AI 依筆記規範把這段對話整理成 Concepts/ 正式卡（seedling），你確認草稿後才寫入；會呼叫 Claude、花一點 token">用 AI 整理成正式卡…</button>
+    <button type="button" id="knCapSaveConcept" class="mini primary">存到收件匣</button>
+    <button type="button" id="knCapSaveGlossary" class="mini primary hidden">加入術語表</button>
+    <button type="button" id="knCapSaveTodo" class="mini primary hidden">加入清單</button>
+  </div>
+</dialog>
+
+<!-- 多名詞探索彈窗（防兔子洞）：先查記過沒有，自動選建議的探索方式，策略細節收在「進階」 -->
+<dialog id="knExploreDialog" class="kn-dialog kn-explore-dialog" aria-labelledby="knExploreTitle">
+  <div class="kn-dialog-head">
+    <h2 id="knExploreTitle" class="kn-dialog-title">多名詞探索</h2>
+    <button type="button" id="knExploreClose" class="icon-btn" aria-label="關閉探索視窗">✕</button>
+  </div>
+  <div class="kn-form-body">
+    <label class="nd-label" for="knExploreTerms">一次想弄懂哪些名詞？（最多 5 個，用逗號、頓號或換行分開）</label>
+    <textarea id="knExploreTerms" class="kn-textarea" rows="3" placeholder="例如：Lake Formation、LF tag、Glue Catalog"></textarea>
+    <div class="kn-cap-inline">
+      <button type="button" id="knExplorePlanBtn" class="mini" title="先查這些名詞是否已有知識卡或術語，並依目前對話狀態建議最省 token 的探索方式">先查有沒有記過</button>
+      <span id="knExploreStatus" class="muted kn-status-msg" aria-live="polite"></span>
+    </div>
+    <div id="knExplorePlanBox" class="kn-explore-plan hidden">
+      <div id="knExploreHits" class="kn-explore-hits"></div>
+      <div id="knExplorePlain" class="kn-explore-plain"></div>
+      <details id="knExploreAdv" class="kn-explore-adv">
+        <summary>進階：改用別的探索方式</summary>
+        <div id="knExploreAdvice" class="kn-explore-advice muted"></div>
+        <div class="kn-cap-inline kn-explore-strats" role="radiogroup" aria-label="探索方式">
+          <label><input type="radio" name="knExploreStrategy" value="seed" checked> 在畫布長出解釋卡 <span class="muted kn-hint">策略 B · 精煉前導 Seed（~1k）</span></label>
+          <label><input type="radio" name="knExploreStrategy" value="fork"> 直接從主線開分支 <span class="muted kn-hint">策略 A · Fork，熱快取時共用約 99.8% Cache</span></label>
+        </div>
+      </details>
+    </div>
+  </div>
+  <div class="kn-dialog-foot">
+    <button type="button" id="knExploreCancel" class="mini">取消</button>
+    <button type="button" id="knExploreRunBtn" class="mini primary">開始探索</button>
+  </div>
+</dialog>
+
+<!-- 畫布節點右鍵快選單：都是「記到 Obsidian」彈窗的捷徑（預選好要記成什麼）＋多名詞探索 -->
+<div id="knNodeCtxMenu" class="detail-more-menu kn-ctx-menu hidden" role="menu" aria-label="記到 Obsidian">
+  <button type="button" role="menuitem" class="dm-item" data-kn-ctx="quick" title="填好標題、附上這段對話，按 Enter 就存到收件匣 Inbox/"><span>快速存成卡片</span><kbd class="kn-kbd">Alt+K</kbd></button>
+  <button type="button" role="menuitem" class="dm-item" data-kn-ctx="extend" title="AI 起草補充內容，確認後寫入既有卡（升 growing）"><span>補充到既有卡片…</span></button>
+  <button type="button" role="menuitem" class="dm-item" data-kn-ctx="glossary" title="寫成 Maps/術語表.md 的一行"><span>記成名詞</span></button>
+  <button type="button" role="menuitem" class="dm-item" data-kn-ctx="todo" title="Maps/待查.md 或 Maps/待問問題.md"><span>待查／待問</span></button>
+  <div class="dm-sep" role="separator"></div>
+  <button type="button" role="menuitem" class="dm-item" data-kn-ctx="explore" title="一次拆開了解多個名詞，避免掉進兔子洞"><span>多名詞探索…</span></button>
+</div>
+
+<script defer src="vendor/marked.js"></script>
+<script defer src="vendor/purify.js"></script>
+<script defer src="vendor/xterm.js"></script>
+<script defer src="vendor/xterm-fit.js"></script>
+<script defer src="vendor/xterm-links.js"></script>
+<script defer src="icons.js"></script>
+<script defer src="terminal.js"></script>
+<script defer src="app.js"></script>
+<script defer src="knowledge.js"></script>
 </body>
 </html>

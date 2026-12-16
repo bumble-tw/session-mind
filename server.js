@@ -7,7 +7,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { SessionState, SubagentState, assemble, turnDetail, slug } = require('./lib/parse');
+const { SessionState, SubagentState, assemble, turnDetail, slug, unwrapUserPromptText } = require('./lib/parse');
 const { AgySessionState, assembleAgy, extractUserText } = require('./lib/parse-agy');
 const { forkSession } = require('./lib/fork');
 const prune = require('./lib/prune');
@@ -21,7 +21,11 @@ const agySkills = require('./lib/agy-skills');
 const wsl = require('./lib/wsl');
 const archify = require('./lib/archify');
 const artifacts = require('./lib/artifacts');
+const gitDiff = require('./lib/git-diff');
 const summaries = require('./lib/summaries');
+const explore = require('./lib/explore');
+const { createKnowledgeRouter } = require('./lib/routes-knowledge');
+const httpCache = require('./lib/http-cache');
 
 const PORT = Number(process.env.PORT) || 4317;
 const CLAUDE_ROOT = process.env.CLAUDE_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects');
@@ -107,7 +111,7 @@ const ID_RE = /^[A-Za-z0-9._-]+$/;
 // 計算目前後端程式碼的修改時間戳，供 launch.js 偵測背景程序是否已過期並自動重啟
 function codeStamp() {
   let max = 0;
-  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js']) {
+  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js']) {
     try { max = Math.max(max, Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs)); } catch { /* ignore */ }
   }
   return max;
@@ -191,20 +195,14 @@ function cleanPromptTitle(raw) {
 }
 
 function extractClaudePrompt(content) {
-  if (typeof content === 'string') {
-    const t = content.trim();
-    if (!t || t.startsWith('<')) return '';
-    return cleanPromptTitle(t);
-  }
-  if (Array.isArray(content)) {
-    for (const b of content) {
-      if (b && b.type === 'text' && typeof b.text === 'string') {
-        const t = b.text.trim();
-        if (t && !t.startsWith('<')) return cleanPromptTitle(t);
-      }
-    }
-  }
-  return '';
+  const raw = typeof content === 'string'
+    ? content
+    : (Array.isArray(content)
+      ? content.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n')
+      : '');
+  const unwrapped = unwrapUserPromptText(raw);
+  if (!unwrapped) return '';
+  return cleanPromptTitle(unwrapped.summaryText || unwrapped.text);
 }
 
 async function claudeSessionMeta(file, st) {
@@ -867,8 +865,73 @@ function withSummaries(assembled, source) {
   return { ...assembled, turns, out };
 }
 
+// 將「多名詞探索」子節點非破壞性地附加至組裝好的樹狀結構
+function withExplorations(assembled, source) {
+  if (!assembled || !assembled.turns) return assembled;
+  const list = explore.listForTurns(assembled.turns);
+  if (!list.length) return assembled;
+  const turns = new Map(assembled.turns);
+  const out = assembled.out.slice();
+  const activeById = new Map();
+  for (const n of out) activeById.set(n.id, !!n.active);
+  for (const ex of list) {
+    const parentTurn = turns.get(ex.parent);
+    if (!parentTurn) continue;
+    const parentActive = activeById.has(ex.parent) ? activeById.get(ex.parent) : true;
+    const turnObj = {
+      id: ex.id,
+      parent: ex.parent,
+      kind: 'explore',
+      text: ex.term,
+      exploreTerm: ex.term,
+      exploreStatus: ex.status || 'ready',
+      exploreError: ex.error || '',
+      exploreSummary: ex.summary || '',
+      exploreExplanation: ex.explanation || '',
+      exploreSeedContext: ex.seedContext || '',
+      exploreKeyPoints: Array.isArray(ex.keyPoints) ? ex.keyPoints : [],
+      exploreFollowUps: Array.isArray(ex.followUpQuestions) ? ex.followUpQuestions : [],
+      exploreSource: ex.source || source || 'claude',
+      updatedAt: ex.updatedAt || null,
+      ts: ex.updatedAt || parentTurn.lastTs || parentTurn.ts || null,
+      lastTs: ex.updatedAt || parentTurn.lastTs || parentTurn.ts || null,
+      images: [],
+      items: [],
+    };
+    turns.set(ex.id, turnObj);
+    out.push({
+      id: ex.id,
+      parent: ex.parent,
+      kind: 'explore',
+      text: ex.term,
+      exploreTerm: ex.term,
+      exploreStatus: turnObj.exploreStatus,
+      exploreError: turnObj.exploreError,
+      exploreSummary: turnObj.exploreSummary,
+      exploreExplanation: turnObj.exploreExplanation,
+      exploreSeedContext: turnObj.exploreSeedContext,
+      exploreKeyPoints: turnObj.exploreKeyPoints,
+      exploreFollowUps: turnObj.exploreFollowUps,
+      exploreSource: turnObj.exploreSource,
+      updatedAt: turnObj.updatedAt,
+      ts: turnObj.ts,
+      lastTs: turnObj.lastTs,
+      reply: turnObj.exploreSummary,
+      tools: 0,
+      errors: turnObj.exploreStatus === 'error' ? 1 : 0,
+      interrupted: false,
+      images: 0,
+      toolNames: [],
+      active: parentActive,
+      current: false,
+      leaves: [],
+    });
+  }
+  return { ...assembled, turns, out };
+}
+
 function withOverlays(assembled, groupKey, source) {
-  return withSummaries(assembled, source);
+  return withExplorations(withSummaries(assembled, source), source);
 }
 
 async function buildGroup(key, { includePayload = true, refreshFiles = includePayload } = {}) {
@@ -889,10 +952,12 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
     const rawA = assembleAgy(s);
     let diagSig = '';
     let artSig = '';
+    let diffSig = '';
     if (refreshFiles) {
-      [diagSig, artSig] = await Promise.all([
+      [diagSig, artSig, diffSig] = await Promise.all([
         archify.refreshDiagramsSignatureAsync(rawA),
         artifacts.refreshArtifactsSignatureAsync(rawA),
+        gitDiff.refreshDiffsSignatureAsync(rawA),
       ]);
     }
     const ids = [s.id];
@@ -902,7 +967,7 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
       const a = withOverlays(rawA, key, 'agy');
       return { source: 'agy', a, sts: [s], isActive };
     }
-    const sig = `agy|${s.version}|${s.mtimeMs}|${s.title}|${diagSig}|${artSig}|${summaries.rev()}|${annotations.rev()}|${titleRev}|${statusSignature(status, ids)}`;
+    const sig = `agy|${s.version}|${s.mtimeMs}|${s.title}|${diagSig}|${artSig}|${diffSig}|${summaries.rev()}|${explore.rev()}|${annotations.rev()}|${titleRev}|${statusSignature(status, ids)}`;
     const cached = lruGet(groupPayloadCache, key);
     if (cached && cached.sig === sig) {
       return { source: 'agy', a: cached.a, sts: [s], sig, isActive, payload: cached.payload, json: cached.json };
@@ -945,10 +1010,12 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
   }
   let diagSig = '';
   let artSig = '';
+  let diffSig = '';
   if (refreshFiles) {
-    [diagSig, artSig] = await Promise.all([
+    [diagSig, artSig, diffSig] = await Promise.all([
       archify.refreshDiagramsSignatureAsync(rawA),
       artifacts.refreshArtifactsSignatureAsync(rawA),
+      gitDiff.refreshDiffsSignatureAsync(rawA),
     ]);
   }
   const isActive = ids.some(id => sessionLive[id])
@@ -956,9 +1023,14 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
     || subagents.some(s => now - s.mtimeMs < 15000);
   if (!includePayload) {
     const a = withOverlays(rawA, key, 'claude');
-    return { source: 'claude', a, sts, isActive };
+    const forkStateForTurn = (tid) => {
+      const turn = a.turns.get(tid);
+      if (!turn) return null;
+      return sts.find(s => s.records && s.records.has(tid)) || sts[0] || null;
+    };
+    return { source: 'claude', a, sts, isActive, cwd: a.latest ? a.latest.launchCwd : '', wslDistro: a.latest ? wsl.detectWslDistroFromPath(a.latest.file) : '', forkStateForTurn };
   }
-  const sig = `claude|${asmSig}|${diagSig}|${artSig}|${summaries.rev()}|${annotations.rev()}|${titleRev}|${statusSignature(status, ids)}`;
+  const sig = `claude|${asmSig}|${diagSig}|${artSig}|${diffSig}|${summaries.rev()}|${explore.rev()}|${annotations.rev()}|${titleRev}|${statusSignature(status, ids)}`;
   const cached = lruGet(groupPayloadCache, key);
   if (cached && cached.sig === sig) {
     return { source: 'claude', a: cached.a, sts, sig, isActive, payload: cached.payload, json: cached.json };
@@ -981,32 +1053,77 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
 
 // 以獨立 full 模式非同步解析整個群組（不汙染常駐快取的記憶體上限，用完即丟）。
 // fullTools=true 時連工具輸入／結果也不截斷，供右滑窗「載入全文」按需使用。
+// 完整解析結果的小型 LRU（容量 2）：連續點「載入全文」或匯出同一群組時不必重新解析全部 JSONL。
+// 簽章 = 群組 key + fullTools + 每個來源檔 (路徑, mtimeMs, size)；任一檔案變動即失效。
+// 只快取尚未套用摘要／探索疊加層的原始組裝結果，疊加層每次重新套用（它們不會改動原物件）。
+const MAX_FULL_ASSEMBLE_CACHE = 2;
+const MAX_FULL_ASSEMBLE_BYTES = 64 * 1024 * 1024; // 來源檔總大小超過就不快取，避免長駐大量記憶體
+const fullAssembleCache = new Map(); // key -> { sig, value }
+
+async function statSigList(files) {
+  const stats = await mapLimit(files, 8, async (f) => {
+    try { const st = await fs.promises.stat(f); return [f, st.mtimeMs, st.size]; } catch { return [f, -1, -1]; }
+  });
+  return stats;
+}
+
+function fullCacheGet(key, sig) {
+  const hit = fullAssembleCache.get(key);
+  if (!hit || hit.sig !== sig) return null;
+  fullAssembleCache.delete(key);
+  fullAssembleCache.set(key, hit);
+  return hit.value;
+}
+
+function fullCacheSet(key, sig, value, totalBytes) {
+  if (totalBytes > MAX_FULL_ASSEMBLE_BYTES) { fullAssembleCache.delete(key); return; }
+  lruSet(fullAssembleCache, key, { sig, value }, MAX_FULL_ASSEMBLE_CACHE);
+}
+
 async function assembleGroupFull(key, { fullTools = false } = {}) {
+  const cacheKey = `${key}|${fullTools ? 1 : 0}`;
   if (key.startsWith('agy-')) {
     const convId = key.slice(4);
     const found = await statAgyTranscript(convId);
     if (!found) return null;
-    const s = new AgySessionState(convId, found.file, { full: true, fullTools });
-    await s.updateAsync();
     const cachedTitle = agyTitleCache.get(convId);
-    if (cachedTitle) s.title = cachedTitle;
-    return { source: 'agy', s, a: withOverlays(assembleAgy(s), key, 'agy') };
+    const sig = JSON.stringify([found.file, found.st.mtimeMs, found.st.size, cachedTitle || '']);
+    let hit = fullCacheGet(cacheKey, sig);
+    if (!hit) {
+      const s = new AgySessionState(convId, found.file, { full: true, fullTools });
+      await s.updateAsync();
+      if (cachedTitle) s.title = cachedTitle;
+      hit = { s, raw: assembleAgy(s) };
+      fullCacheSet(cacheKey, sig, hit, found.st.size);
+    }
+    return { source: 'agy', s: hit.s, a: withOverlays(hit.raw, key, 'agy') };
   }
 
   const files = await claudeGroupFiles(key);
   if (!files.length) return null;
-  const sts = await mapLimit(files, 8, async (f) => {
-    const s = new SessionState(f, { full: true, fullTools });
-    await s.updateAsync();
-    return s;
-  });
-  const subFiles = await discoverSubagentFilesForSessions(sts);
-  const subagents = await mapLimit(subFiles, 12, async ({ file, sessionId }) => {
-    const s = new SubagentState(file, { sessionId, full: true, fullTools });
-    await s.updateAsync();
-    return s;
-  });
-  return { source: 'claude', sts, a: withOverlays(assemble(sts, { subagents }), key, 'claude') };
+  // 先以 stat 算簽章（子代理檔案清單的探索只需 file/id/mtimeMs，不必先解析）
+  const mainSig = await statSigList(files);
+  const probeSts = mainSig.map(([file, mtimeMs]) => ({ file, id: path.basename(file, '.jsonl'), mtimeMs }));
+  const subFiles = await discoverSubagentFilesForSessions(probeSts);
+  const subSig = await statSigList(subFiles.map(x => x.file));
+  const sig = JSON.stringify([mainSig, subSig]);
+  let hit = fullCacheGet(cacheKey, sig);
+  if (!hit) {
+    const sts = await mapLimit(files, 8, async (f) => {
+      const s = new SessionState(f, { full: true, fullTools });
+      await s.updateAsync();
+      return s;
+    });
+    const subagents = await mapLimit(subFiles, 12, async ({ file, sessionId }) => {
+      const s = new SubagentState(file, { sessionId, full: true, fullTools });
+      await s.updateAsync();
+      return s;
+    });
+    hit = { sts, raw: assemble(sts, { subagents }) };
+    const totalBytes = [...mainSig, ...subSig].reduce((n, x) => n + Math.max(0, x[2]), 0);
+    fullCacheSet(cacheKey, sig, hit, totalBytes);
+  }
+  return { source: 'claude', sts: hit.sts, a: withOverlays(hit.raw, key, 'claude') };
 }
 
 // 詳情內容是否帶有截斷標記（決定右滑窗是否顯示「載入全文」）
@@ -1040,9 +1157,10 @@ async function exportGroup(key) {
 }
 
 // ---- HTTP ------------------------------------------------------------------
+// 超過 8KB 且用戶端接受時以 br/gzip 壓縮（res.req 為對應請求）；小回應維持同步寫出
 function json(res, code, obj) {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(obj));
+  httpCache.sendCompressible(res.req, res, code,
+    { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(obj));
 }
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -1066,23 +1184,21 @@ const VENDOR = {
   '/vendor/xterm-fit.js': { file: vendorFile('@xterm/addon-fit', 'lib', 'addon-fit.js'), type: 'text/javascript' },
   '/vendor/xterm-links.js': { file: vendorFile('@xterm/addon-web-links', 'lib', 'addon-web-links.js'), type: 'text/javascript' },
 };
-function serveFile(res, file, type) {
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); return res.end('not found'); }
-    res.writeHead(200, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'max-age=3600' });
-    res.end(data);
-  });
+// 靜態檔：記憶體快取（mtime 失效）+ ETag/304 + 預先壓縮的 br/gzip
+const staticCache = httpCache.createStaticCache({ maxEntries: 64 });
+
+// vendor 函式庫版本隨 node_modules 固定，可快取較久（過期後仍以 ETag 重新驗證）
+function serveFile(req, res, file, type) {
+  return staticCache.serve(req, res, file, { type, cacheControl: 'public, max-age=86400' });
 }
 
 function serveStatic(req, res, pathname) {
   const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
   const file = path.normalize(path.join(PUBLIC, rel));
-  if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); return res.end('not found'); }
-    res.writeHead(200, { 'Content-Type': (MIME[path.extname(file)] || 'application/octet-stream') + '; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(data);
-  });
+  // 需以路徑分隔符為邊界，避免 public 的同名前綴兄弟目錄（例如 public-x）被放行
+  if (file !== PUBLIC && !file.startsWith(PUBLIC + path.sep)) { res.writeHead(403); return res.end(); }
+  // no-cache：瀏覽器每次以 If-None-Match 重新驗證，未變更回 304（開發改檔立即生效）
+  return staticCache.serve(req, res, file, { type: MIME[path.extname(file)] || 'application/octet-stream', cacheControl: 'no-cache' });
 }
 
 // 共享 SSE 群組輪詢中心：多個分頁開啟同一群組時共用一次非同步掃描與 JSON 序列化，並依活躍度自適應調整頻率
@@ -1181,15 +1297,24 @@ function readBody(req) {
   });
 }
 
-function isLocalOrigin(req, requireOrigin = false) {
-  const host = String(req.headers.host || '');
-  const okHost = host === `localhost:${PORT}` || host === `127.0.0.1:${PORT}`;
-  const origin = req.headers.origin;
-  const okOrigin = origin
-    ? (origin === `http://localhost:${PORT}` || origin === `http://127.0.0.1:${PORT}`)
-    : !requireOrigin;
-  return okHost && okOrigin;
+// Host 白名單：擋 DNS rebinding（攻擊者網域解析到 127.0.0.1 時 Host 仍是攻擊者網域）
+function isLocalHost(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  return host === `localhost:${PORT}` || host === `127.0.0.1:${PORT}` || host === `[::1]:${PORT}`;
 }
+
+function isLocalOrigin(req, requireOrigin = false) {
+  const origin = req.headers.origin;
+  // sandbox（不透明來源）頁面送出的 Origin 為字串 "null"，一律拒絕
+  if (origin === 'null') return false;
+  const okOrigin = origin
+    ? (origin === `http://localhost:${PORT}` || origin === `http://127.0.0.1:${PORT}` || origin === `http://[::1]:${PORT}`)
+    : !requireOrigin;
+  return isLocalHost(req) && okOrigin;
+}
+
+// mode=open 獨立分頁用的 CSP：可跑腳本，但不給 allow-same-origin
+const OPEN_HTML_CSP = 'sandbox allow-scripts allow-downloads allow-popups allow-forms allow-modals';
 
 function allowAction(req) {
   const hdr = req.headers['x-session-mind'] === '1' || req.headers['x-claude-tree'] === '1';
@@ -1197,7 +1322,8 @@ function allowAction(req) {
     && String(req.headers['content-type'] || '').startsWith('application/json');
 }
 
-// 自動休眠的對話活動探針：以 session 檔最後寫入時間判斷是否真的在對話（終端機重繪不算）
+// 自動休眠的對話活動探針：以 session 檔最後寫入時間判斷是否真的在對話（終端機重繪不算），
+// 同時同步最後一次 API 呼叫時間與上下文大小供休眠狀態列即時顯示快取溫度。
 terminal.setActivityProbe(async (items) => {
   const out = new Map();
   const list = await listClaudeSessions();
@@ -1205,7 +1331,19 @@ terminal.setActivityProbe(async (items) => {
   for (const it of items) {
     const s = byId.get(it.sessionId);
     if (!s) continue;
-    try { out.set(it.id, (await fs.promises.stat(s.file)).mtimeMs); } catch { /* ignore */ }
+    try {
+      const writeAt = (await fs.promises.stat(s.file)).mtimeMs;
+      let lastCallTs = '';
+      let lastCtx = 0;
+      try {
+        const st = await getClaudeState(s.file);
+        if (st) {
+          lastCallTs = st.lastCallTs || '';
+          lastCtx = st.lastCtx || 0;
+        }
+      } catch { /* ignore */ }
+      out.set(it.id, { writeAt, lastCallTs, lastCtx });
+    } catch { /* ignore */ }
   }
   return out;
 });
@@ -1222,7 +1360,7 @@ async function openInGroup(key, body) {
     if (existing) return { term: terminal.list().find(t => t.id === existing.id), reused: true, forked: false };
     const srcTurn = a.turns.get(from);
     const srcAnn = annotations.get(from);
-    const anchorLabel = ((srcAnn && srcAnn.title) || (srcTurn && srcTurn.text) || a.title || '').replace(/\s+/g, ' ').trim().slice(0, 36);
+    const anchorLabel = ((srcAnn && srcAnn.title) || (srcTurn && (srcTurn.summaryText || srcTurn.text)) || a.title || '').replace(/\s+/g, ' ').trim().slice(0, 36);
     const term = terminal.create({
       engine: 'agy',
       sessionId: s.id,
@@ -1245,12 +1383,16 @@ async function openInGroup(key, body) {
   const confirmed = !!body.confirmed;
   if (from === 'root') throw Object.assign(new Error('要從頭開始請用「＋ 新對話」'), { code: 400 });
   const fromTurn = a.turns.get(from);
-  if (fromTurn && (fromTurn.kind === 'subagent' || fromTurn.kind === 'diagram' || fromTurn.kind === 'artifact' || fromTurn.kind === 'summary')) {
+  if (fromTurn && (fromTurn.kind === 'subagent' || fromTurn.kind === 'diagram' || fromTurn.kind === 'artifact' || fromTurn.kind === 'summary' || fromTurn.kind === 'diff' || fromTurn.kind === 'explore')) {
     throw Object.assign(new Error('此支線節點無法直接分岔或接續，請從上層對話節點操作'), { code: 400 });
   }
 
+  const isForkedSess = (s) => /^⑂\s*/.test(String((s && s.title) || '').trim());
   const byRecent = [...sts].sort((x, y) => y.mtimeMs - x.mtimeMs);
-  const atLeaf = byRecent.filter(s => s.leaf === from);
+  // 接續（!wantBranch）時若同一個葉節點同時有原主線與先前分岔出的空分支，優先選回原主線而非分岔檔
+  const atLeaf = byRecent
+    .filter(s => s.leaf === from)
+    .sort((x, y) => ((isForkedSess(x) ? 1 : 0) - (isForkedSess(y) ? 1 : 0)) || (y.mtimeMs - x.mtimeMs));
   const wantBranch = !!body.branch;
   const auto = !!body.auto;
 
@@ -1263,10 +1405,19 @@ async function openInGroup(key, body) {
       for (const s of atLeaf) {
         const hib = terminal.findBySession(s.id, false);
         if (hib && !hib.alive && hib.hibernated) {
-          const cold = !confirmed && !(Array.isArray(body.ack) && body.ack.includes('cold')) && coldCheck(s.lastCtx, s.lastCallTs);
-          if (cold) return { term: null, reused: false, forked: false, needConfirm: coldMessage(cold, '喚醒續聊') };
-          const woke = terminal.restart(hib.id, { resume: true });
-          if (woke) return { term: woke, reused: true, woke: true, forked: false };
+          terminal.updateCacheMeta(hib.id, { lastCallTs: s.lastCallTs || '', lastCtx: s.lastCtx || 0 });
+          const cold = coldCheck(s.lastCtx, s.lastCallTs);
+          const alreadyAcked = !!(hib.coldAckedTs && s.lastCallTs && hib.coldAckedTs === s.lastCallTs);
+          const coldAckedInReq = confirmed || (Array.isArray(body.ack) && body.ack.includes('cold'));
+          let coldNotice = null;
+          if (cold && !coldAckedInReq && !alreadyAcked) {
+            if (cold.severity === 'high' && !body.skipColdHint) {
+              return { term: null, reused: false, forked: false, needConfirm: coldMessage(cold, '喚醒續聊', { turnId: from, canSummarize: true }) };
+            }
+            coldNotice = coldMessage(cold, '喚醒續聊');
+          }
+          const woke = terminal.restart(hib.id, { resume: true, coldAckTs: cold ? (s.lastCallTs || '') : '' });
+          if (woke) return { term: woke, reused: true, woke: true, forked: false, ...(coldNotice ? { coldNotice } : {}) };
         }
       }
     }
@@ -1282,25 +1433,30 @@ async function openInGroup(key, body) {
   }
 
   // 分岔前的 Token 成本防呆（不強制，使用者確認後可照原意繼續）：
-  // 節點後已有壓縮 → 建議改從「對話已壓縮」節點分岔；接近自動壓縮門檻 → 建議先 /compact；冷快取 → 提示重寫成本
+  // 節點後已有壓縮 → 建議改從「對話已壓縮」節點分岔；接近自動壓縮門檻 → 建議先 /compact；冷快取 → 依成本分級提示
   const acked = new Set(Array.isArray(body.ack) ? body.ack.map(String) : []);
   if (body.confirmed) acked.add('all');
   const need = (type) => !acked.has('all') && !acked.has(type);
   const ft = a.turns.get(from) || {};
   const threshold = compactThresholdOf(a.turns);
+  let coldNotice = null;
   if (!target && need('postcompact') && !body.skipPostCompactHint) {
     const post = postCompactTurnOf(a.turns, from);
     if (post) return { term: null, reused: false, forked: false, needConfirm: postCompactMessage(ft.ctx || 0, threshold, post) };
   }
-  if (need('cold')) {
-    const cold = coldCheck(ft.ctx || 0, ft.lastCallTs);
-    if (cold) return { term: null, reused: false, forked: false, needConfirm: coldMessage(cold, target ? '續聊' : '分岔') };
+  const cold = coldCheck(ft.ctx || 0, ft.lastCallTs);
+  if (cold && need('cold')) {
+    if (cold.severity === 'high' && !body.skipColdHint) {
+      return { term: null, reused: false, forked: false, needConfirm: coldMessage(cold, target ? '續聊' : '分岔', { turnId: from, canSummarize: true }) };
+    }
+    coldNotice = coldMessage(cold, target ? '續聊' : '分岔');
   }
   if (!target && need('precompact') && !postCompactTurnOf(a.turns, from) && (ft.ctx || 0) >= threshold * PRECOMPACT_WARN_RATIO) {
     return { term: null, reused: false, forked: false, needConfirm: precompactMessage(ft.ctx, threshold) };
   }
 
   let forked = false;
+  let forkedFile = '';
   let cwd = target ? target.launchCwd : '';
   let sessionId = target ? target.id : '';
   let wslDistro = target ? wsl.detectWslDistroFromPath(target.file) : '';
@@ -1313,6 +1469,7 @@ async function openInGroup(key, body) {
     invalidateListCaches(key);
     groupAssembleCache.delete(key);
     sessionId = f.id;
+    forkedFile = f.file;
     cwd = src.launchCwd;
     wslDistro = wsl.detectWslDistroFromPath(src.file);
     forked = true;
@@ -1320,7 +1477,7 @@ async function openInGroup(key, body) {
 
   const srcTurn = a.turns.get(from);
   const srcAnn = annotations.get(from);
-  const anchorLabel = ((srcAnn && srcAnn.title) || (srcTurn && srcTurn.text) || a.title || '').replace(/\s+/g, ' ').trim().slice(0, 36);
+  const anchorLabel = ((srcAnn && srcAnn.title) || (srcTurn && (srcTurn.summaryText || srcTurn.text)) || a.title || '').replace(/\s+/g, ' ').trim().slice(0, 36);
   const prefix = forked ? '⑂ 分支' : '接續';
   const term = terminal.create({
     engine: 'claude',
@@ -1333,11 +1490,18 @@ async function openInGroup(key, body) {
     anchorTurnId: from,
     anchorLabel,
     mode: forked ? 'branch' : 'resume',
+    lastCallTs: ft.lastCallTs || '',
+    lastCtx: ft.ctx || 0,
+    coldAckedTs: cold ? (ft.lastCallTs || '') : '',
     cols: body.cols,
     rows: body.rows,
   });
+  if (forked && forkedFile) {
+    const liveTerm = terminal.get(term.id);
+    if (liveTerm) liveTerm._forkedFile = forkedFile;
+  }
   notifyGroupStreams(key);
-  return { term, reused: false, forked, reason: forked ? reason : null };
+  return { term, reused: false, forked, reason: forked ? reason : null, ...(coldNotice ? { coldNotice } : {}) };
 }
 
 // 原生修改 session 標題：
@@ -1445,6 +1609,7 @@ async function handleAction(req, res, action, key) {
       let removedAnnotations = 0;
       let removedSummaries = 0;
       summaries.removeLinksToTurns(pruned.deletedTurnIds);
+      explore.removeForParents(pruned.deletedTurnIds);
       annotations.removeConclusionLinksTo(pruned.deletedTurnIds);
       if (cleanMeta) {
         removedAnnotations = annotations.removeNodes(pruned.deletedTurnIds);
@@ -1494,7 +1659,7 @@ async function handleAction(req, res, action, key) {
       const { source, a, sts } = await buildGroup(key, { includePayload: false });
       const target = a.turns.get(turnId);
       if (!target) throw Object.assign(new Error('找不到要摘要的對話節點'), { code: 404 });
-      if (target.kind === 'root' || target.kind === 'diagram' || target.kind === 'artifact' || target.kind === 'summary') {
+      if (target.kind === 'root' || target.kind === 'diagram' || target.kind === 'artifact' || target.kind === 'summary' || target.kind === 'diff' || target.kind === 'explore') {
         throw Object.assign(new Error('只能對對話回合節點生成 AI 摘要'), { code: 400 });
       }
       const detail = turnDetail(a.turns, turnId);
@@ -1537,7 +1702,7 @@ async function handleAction(req, res, action, key) {
         const targetId = String(body.link || body.unlink || '').trim();
         const { a } = await buildGroup(key, { includePayload: false });
         const tgt = a.turns.get(targetId);
-        if (!tgt || tgt.kind === 'root' || tgt.kind === 'summary' || tgt.kind === 'diagram' || tgt.kind === 'artifact' || tgt.kind === 'subagent') {
+        if (!tgt || tgt.kind === 'root' || tgt.kind === 'summary' || tgt.kind === 'diagram' || tgt.kind === 'artifact' || tgt.kind === 'diff' || tgt.kind === 'explore' || tgt.kind === 'subagent') {
           throw Object.assign(new Error('只能把摘要載入到對話回合節點'), { code: 400 });
         }
         const out = summaries.setLink(turnId, targetId, { unlink: !body.link });
@@ -1741,18 +1906,49 @@ async function handleAction(req, res, action, key) {
       return json(res, 200, { ok: true, term, engine, sessionId, startedAt: Date.now() });
     }
     if (action === 'term-close') {
-      return json(res, 200, { ok: terminal.close(key) });
+      const closingTerm = terminal.get(key);
+      const ok = terminal.close(key);
+      // 若使用者開了「分支」終端機但未發送任何新訊息就關閉，清掉這個空的分岔 .jsonl 避免污染後續「接續」判定
+      if (ok && closingTerm && closingTerm.engine === 'claude' && closingTerm.mode === 'branch'
+          && closingTerm.anchorTurnId && closingTerm._forkedFile
+          && !terminal.findBySession(closingTerm.sessionId, false)) {
+        try {
+          const st = await getClaudeState(closingTerm._forkedFile);
+          if (st) {
+            const { a } = await buildGroup(closingTerm.groupKey, { includePayload: false });
+            const latestSt = st.order.length ? st : null;
+            const forkedLeaf = latestSt ? (a && a.turns ? (() => {
+              const turnIds = new Set(a.turns.keys());
+              for (let i = latestSt.order.length - 1; i >= 0; i--) {
+                if (turnIds.has(latestSt.order[i])) return latestSt.order[i];
+              }
+              return latestSt.leaf;
+            })() : latestSt.leaf) : '';
+            if (forkedLeaf === closingTerm.anchorTurnId) {
+              await fs.promises.unlink(closingTerm._forkedFile).catch(() => {});
+              claudeStates.delete(closingTerm._forkedFile);
+              metaCache.delete(closingTerm._forkedFile);
+              invalidateListCaches(closingTerm.groupKey);
+              groupAssembleCache.delete(closingTerm.groupKey);
+              if (closingTerm.groupKey) notifyGroupStreams(closingTerm.groupKey);
+            }
+          }
+        } catch { /* 清理失敗不影響關閉終端機 */ }
+      }
+      return json(res, 200, { ok });
     }
     if (action === 'term-close-idle') {
       const keepActiveId = typeof body.keepActiveId === 'string' ? body.keepActiveId.trim() : '';
       const includeOthers = !!body.includeOthers;
+      const onlyHibernated = !!body.onlyHibernated;
+      const includeHibernated = !!body.includeHibernated;
       const minIdleMs = Number.isFinite(Number(body.minIdleMs)) && Number(body.minIdleMs) >= 0
         ? Number(body.minIdleMs)
         : terminal.IDLE_WARN_MS;
       const engines = Array.isArray(body.engines) && body.engines.length
         ? body.engines.map(e => terminal.normalizeEngine(e))
         : ['claude'];
-      const resIdle = terminal.closeIdle({ minIdleMs, keepActiveId, includeOthers, engines });
+      const resIdle = terminal.closeIdle({ minIdleMs, keepActiveId, includeOthers, onlyHibernated, includeHibernated, engines });
       return json(res, 200, { ok: true, ...resIdle });
     }
     if (action === 'term-auto-hibernate') {
@@ -1771,14 +1967,37 @@ async function handleAction(req, res, action, key) {
         : (t.engine === 'agy'
           ? !!(t.sessionId && (await statAgyTranscript(t.sessionId)))
           : !!claudeSess);
-      if (claudeSess && !(body && body.confirmed)) {
+      const confirmed = !!(body && body.confirmed);
+      const skipColdHint = !!(body && body.skipColdHint);
+      let coldAckTs = '';
+      let coldNotice = null;
+      if (claudeSess) {
         try {
           const st = await getClaudeState(claudeSess.file);
+          if (st) terminal.updateCacheMeta(key, { lastCallTs: st.lastCallTs || '', lastCtx: st.lastCtx || 0 });
           const cold = st && coldCheck(st.lastCtx, st.lastCallTs);
-          if (cold) return json(res, 200, { ok: true, term: null, needConfirm: coldMessage(cold, t.hibernated ? '喚醒續聊' : '重新啟動續聊') });
+          if (cold) {
+            coldAckTs = st.lastCallTs || '';
+            const alreadyAcked = !!(t.coldAckedTs && coldAckTs && t.coldAckedTs === coldAckTs);
+            if (!confirmed && !alreadyAcked) {
+              const verb = t.hibernated ? '喚醒續聊' : '重新啟動續聊';
+              if (cold.severity === 'high' && !skipColdHint) {
+                return json(res, 200, {
+                  ok: true,
+                  term: null,
+                  needConfirm: coldMessage(cold, verb, { turnId: t.anchorTurnId || '', canSummarize: !!(t.groupKey && t.anchorTurnId) }),
+                });
+              }
+              coldNotice = coldMessage(cold, verb);
+            }
+          }
         } catch { /* 讀不到就不提示 */ }
       }
-      return json(res, 200, { ok: true, term: terminal.restart(key, { resume: hasFile }) });
+      return json(res, 200, {
+        ok: true,
+        term: terminal.restart(key, { resume: hasFile, coldAckTs }),
+        ...(coldNotice ? { coldNotice } : {}),
+      });
     }
   } catch (e) {
     return json(res, e.code || 500, { error: String(e.message || e) });
@@ -1792,8 +2011,8 @@ function sendJsonWithEtag(req, res, etag, obj) {
     res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' });
     return res.end();
   }
-  res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache', ETag: tag });
-  res.end(JSON.stringify(obj));
+  return httpCache.sendCompressible(req, res, 200,
+    { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache', ETag: tag }, JSON.stringify(obj));
 }
 
 async function findClaudeSessionDirect(id) {
@@ -2017,7 +2236,27 @@ async function findNewSessionForShell(termId, since) {
 
 let lastFindFallbackScanAt = 0;
 
+const knowledgeRouter = createKnowledgeRouter({
+  json,
+  readBody,
+  isLocalOrigin,
+  buildGroup,
+  turnDetail,
+  getGroupCwdAndSource: async (key) => {
+    const b = await buildGroup(key, { includePayload: false });
+    const latest = b.sts && b.sts[0];
+    const cwd = b.cwd || (b.a && b.a.latest && b.a.latest.launchCwd) || (latest && latest.launchCwd) || '';
+    const wslDistro = b.wslDistro || (latest && latest.file ? wsl.detectWslDistroFromPath(latest.file) : '');
+    return { source: b.source || 'claude', cwd, wslDistro };
+  },
+  invalidateGroup: (key) => { groupPayloadCache.delete(key); },
+  notifyGroupStreams,
+  ID_RE,
+});
+
 const server = http.createServer(async (req, res) => {
+  // 所有請求（含唯讀 GET、SSE、靜態檔）先驗 Host，防 DNS rebinding 讀走對話內容
+  if (!isLocalHost(req)) return json(res, 403, { error: 'forbidden host' });
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
@@ -2028,6 +2267,7 @@ const server = http.createServer(async (req, res) => {
       setImmediate(shutdown);
       return;
     }
+    if (await knowledgeRouter.handleRequest(req, res, url)) return;
     if (p === '/api/skills') {
       if (!isLocalOrigin(req, false)) return json(res, 403, { error: 'forbidden' });
       // 附上技能來源（由「存成技能」建立者），供技能卡跳回原節點
@@ -2063,11 +2303,11 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/terminals') {
       const list = terminal.list();
       const hib = terminal.getAutoHibernateConfig();
-      const rawSig = `${termRev}|${hib.enabled ? 1 : 0}:${hib.ms}|` + list.map(t => `${t.id}:${t.alive ? 1 : 0}:${t.hibernated ? 1 : 0}:${t.busy ? 1 : 0}:${t.groupKey || ''}:${t.label}:${Math.floor((t.lastActivityAt || 0) / 60000)}`).join('|');
+      const rawSig = `${termRev}|${hib.enabled ? 1 : 0}:${hib.ms}|` + list.map(t => `${t.id}:${t.alive ? 1 : 0}:${t.hibernated ? 1 : 0}:${t.busy ? 1 : 0}:${t.groupKey || ''}:${t.label}:${t.lastCallTs || ''}:${t.lastCtx || 0}:${Math.floor((t.lastActivityAt || 0) / 60000)}`).join('|');
       const sig = crypto.createHash('sha1').update(rawSig).digest('base64url');
       return sendJsonWithEtag(req, res, sig, list);
     }
-    if (VENDOR[p]) return serveFile(res, VENDOR[p].file, VENDOR[p].type);
+    if (VENDOR[p]) return serveFile(req, res, VENDOR[p].file, VENDOR[p].type);
     if (p === '/api/annotate') return await handleAction(req, res, 'annotate');
     if (p === '/api/annotate-pin') return await handleAction(req, res, 'annotate-pin');
     if (p === '/api/terminals/new') return await handleAction(req, res, 'term-new');
@@ -2123,7 +2363,7 @@ const server = http.createServer(async (req, res) => {
       if (!ID_RE.test(id)) return json(res, 400, { error: 'bad id' });
       return await handleAction(req, res, `term-${tm[2]}`, id);
     }
-    const m = p.match(/^\/api\/group\/([^/]+)\/(stream|turn|open|rename|export|meta|diagram|artifact|summarize|summary|conclusion|skill|skill-draft|skill-create|skill-update|delete-turn)$/);
+    const m = p.match(/^\/api\/group\/([^/]+)\/(stream|turn|open|rename|export|meta|diagram|artifact|diff|summarize|summary|conclusion|skill|skill-draft|skill-create|skill-update|delete-turn)$/);
     if (m) {
       const key = decodeURIComponent(m[1]);
       if (!ID_RE.test(key)) return json(res, 400, { error: 'bad key' });
@@ -2139,6 +2379,34 @@ const server = http.createServer(async (req, res) => {
       if (m[2] === 'skill-create') return await handleAction(req, res, 'skill-create', key);
       if (m[2] === 'skill-update') return await handleAction(req, res, 'skill-update', key);
       if (m[2] === 'stream') return streamGroup(req, res, key);
+      if (m[2] === 'diff') {
+        if (!isLocalOrigin(req, false)) return json(res, 403, { error: 'forbidden' });
+        const diffId = url.searchParams.get('id') || '';
+        const mode = url.searchParams.get('mode') || 'json';
+        const force = url.searchParams.get('refresh') === '1';
+        if (!diffId || !ID_RE.test(diffId)) return json(res, 400, { error: 'bad diff id' });
+        const { a } = await buildGroup(key, { includePayload: false });
+        const node = a.turns.get(diffId);
+        if (!node || node.kind !== 'diff') {
+          return json(res, 404, { error: 'diff not found' });
+        }
+        const result = await gitDiff.computeGitDiff(node, { force });
+        if (mode === 'raw' || mode === 'text') {
+          res.writeHead(200, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          return res.end(result.rawDiff || '');
+        }
+        return json(res, 200, {
+          id: node.id,
+          title: node.text,
+          cwd: node.cwd || '',
+          paths: node.paths || [],
+          ...result,
+        });
+      }
       if (m[2] === 'artifact') {
         if (!isLocalOrigin(req, false)) return json(res, 403, { error: 'forbidden' });
         const artId = url.searchParams.get('id') || '';
@@ -2178,10 +2446,12 @@ const server = http.createServer(async (req, res) => {
           });
         }
         if (mode === 'open') {
+          // 獨立開啟也要 sandbox（不給 allow-same-origin）：對話內容的 HTML 不可同源呼叫本機 API／終端機
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': OPEN_HTML_CSP,
           });
           return res.end(rawText);
         }
@@ -2232,10 +2502,12 @@ const server = http.createServer(async (req, res) => {
         }
         const rawHtml = await fs.promises.readFile(node.filePath, 'utf8');
         if (mode === 'open') {
+          // 獨立開啟也要 sandbox（不給 allow-same-origin），頁面以不透明來源執行
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': OPEN_HTML_CSP,
           });
           return res.end(rawHtml);
         }
@@ -2263,12 +2535,11 @@ const server = http.createServer(async (req, res) => {
           const ascii = base.replace(/[^\x20-\x7e]+/g, '_').replace(/["\\]/g, '_') || 'session-mind';
           headers['Content-Disposition'] = `attachment; filename="${ascii}.json"; filename*=UTF-8''${encodeURIComponent(filename)}`;
         }
-        res.writeHead(200, headers);
-        return res.end(JSON.stringify(data, null, 2));
+        return httpCache.sendCompressible(req, res, 200, headers, JSON.stringify(data, null, 2));
       }
       const turnId = url.searchParams.get('id') || 'root';
       if (url.searchParams.get('full') === '1') {
-        // 按需重新解析原始 JSONL（含工具輸入／結果全文），回應後即釋放，不寫入 LRU 快取
+        // 按需重新解析原始 JSONL（含工具輸入／結果全文）；結果放入容量 2 的完整解析 LRU（檔案變動即失效）
         const full = await assembleGroupFull(key, { fullTools: true });
         const fd = full && turnDetail(full.a.turns, turnId);
         if (!fd) return json(res, 404, { error: 'turn not found' });
@@ -2289,11 +2560,12 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ---- WebSocket（內嵌終端機 I/O） ----------------------------------------------
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
 server.on('upgrade', (req, socket, head) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     const m = url.pathname.match(/^\/ws\/term\/([^/]+)$/);
+    // isLocalOrigin 內含 Host 白名單與拒絕 Origin: null
     if (!m || !ID_RE.test(m[1]) || !isLocalOrigin(req, true)) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();

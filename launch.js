@@ -85,7 +85,7 @@ const PID_FILE = path.join(LOG_DIR, `server-${PORT}.pid`);
 
 function codeStamp() {
   let max = 0;
-  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js']) {
+  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js']) {
     try { max = Math.max(max, Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs)); } catch { /* ignore */ }
   }
   return max;
@@ -144,7 +144,8 @@ function findListeningPid(port) {
     const pid = Number(out.trim().split(/\s+/)[0]);
     return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
-    return null;
+    // 查詢失敗（或 lsof 找不到時以非 0 結束）回 undefined，與「確定無人監聽」的 null 區分
+    return undefined;
   }
 }
 
@@ -204,9 +205,11 @@ function getHealth() {
   });
 }
 
-function pingGroups() {
+// 探測 port 上是否有 HTTP 伺服器回應（含不支援 /api/health 的舊版，會回 404）。
+// 改打輕量的 /api/health，不再觸發 /api/groups 的完整 session 掃描。
+function pingServer() {
   return new Promise((resolve) => {
-    const req = http.get(API_URL + 'api/groups', (res) => { res.resume(); resolve(res.statusCode === 200); });
+    const req = http.get(API_URL + 'api/health', (res) => { res.resume(); resolve(res.statusCode === 200 || res.statusCode === 404); });
     req.on('error', () => resolve(false));
     req.setTimeout(2000, () => { req.destroy(); resolve(false); });
   });
@@ -340,7 +343,7 @@ function uninstallWindowsShortcuts() {
       const outdated = h.build !== wantBuild ? '（偵測到程式碼有更新，建議執行 session-mind --restart）' : '';
       console.log(`執行中：${URL}（PID ${h.pid}）${outdated}`);
       console.log(`紀錄檔：${LOG_FILE}`);
-    } else if (await pingGroups()) {
+    } else if (await pingServer()) {
       console.log(`執行中：${URL}（舊版伺服器）`);
     } else {
       const stuckPid = findListeningPid(PORT);
@@ -371,7 +374,7 @@ function uninstallWindowsShortcuts() {
       console.log(`port ${PORT} 正被其他程序（PID ${stuckPid}）占用，未自動中止。`);
       return;
     }
-    console.log(await pingGroups()
+    console.log(await pingServer()
       ? `port ${PORT} 正在執行舊版伺服器，無法自動取得 PID，請手動結束該程序。`
       : `Session Mind 目前未在 port ${PORT} 執行。`);
     return;
@@ -382,8 +385,10 @@ function uninstallWindowsShortcuts() {
     h = null;
   }
 
+  let portFree = false;
   if (!h) {
     const occupant = findListeningPid(PORT);
+    portFree = occupant === null;
     if (occupant && isSessionMindPid(occupant)) {
       console.log(`偵測到 port ${PORT} 上有無回應的 Session Mind 程序（PID ${occupant}），正在自動清理…`);
       await stopRunning(occupant, { graceful: false });
@@ -394,7 +399,8 @@ function uninstallWindowsShortcuts() {
     }
   }
 
-  if (!h && !(await pingGroups())) {
+  // port 無人監聽時不必再探測，直接啟動
+  if (!h && (portFree || !(await pingServer()))) {
     const logFd = openServerLog();
     const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
       cwd: __dirname,

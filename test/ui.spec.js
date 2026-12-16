@@ -361,6 +361,16 @@ test('結論抽屜：節點可放進抽屜，從卡片拉 Path 載入到其他�
   await page.locator('#conclToggle').click();
   await expect(page.locator('#conclBody')).toBeVisible();
 
+  // 9. 點過結論後再點知識卡，結論不應跟著開啟；收合知識卡後抽屜應維持關閉
+  await page.locator('#cardToggle').click();
+  await expect(page.locator('#knowledgeBody')).toBeVisible();
+  await expect(page.locator('#conclBody')).toBeHidden();
+  await expect(page.locator('#conclToggle')).not.toHaveClass(/is-active/);
+  await page.locator('#cardToggle').click();
+  await expect(page.locator('#knowledgeBody')).toBeHidden();
+  await expect(page.locator('#conclBody')).toBeHidden();
+  await expect(drawer).not.toHaveClass(/\bopen\b/);
+
   expect(errors).toEqual([]);
 });
 
@@ -1727,6 +1737,237 @@ test('左欄收合鈕位於左欄工具列左側且收合後浮在畫布上同�
     await expect(page.locator('#detail')).not.toHaveClass(/\bhidden\b/);
     expect(await box(page.locator('#closeDetail'))).toEqual(closeRoot);
   }
+
+  expect(errors).toEqual([]);
+});
+
+test('休眠分頁顯示內嵌快取狀態列，瀏覽與焦點事件不觸發無限冷快取彈窗，點橫幅可直接喚醒', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await waitForDemoTree(page);
+
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000 - 5 * 60 * 1000).toISOString();
+  const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  const coldTab = {
+    id: 'term-hib-cold',
+    engine: 'claude',
+    sessionId: 'sess-hib-cold',
+    groupKey: 'demo',
+    anchorTurnId: 'u1',
+    label: '休眠冷快取',
+    cwd: '/tmp',
+    alive: false,
+    hibernated: true,
+    hibernatedAt: Date.now() - 90 * 60 * 1000,
+    lastCallTs: twoHoursAgo,
+    lastCtx: 250000,
+  };
+  const warmTab = {
+    id: 'term-hib-warm',
+    engine: 'claude',
+    sessionId: 'sess-hib-warm',
+    groupKey: 'demo',
+    anchorTurnId: 'u1',
+    label: '休眠熱快取',
+    cwd: '/tmp',
+    alive: false,
+    hibernated: true,
+    hibernatedAt: Date.now() - 5 * 60 * 1000,
+    lastCallTs: tenMinsAgo,
+    lastCtx: 180000,
+  };
+  const mockTerms = [coldTab, warmTab];
+  const restartReqs = [];
+
+  await page.route('**/api/terminals', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mockTerms) });
+  });
+  await page.route('**/api/terminals/*/restart', async (route) => {
+    const body = route.request().postDataJSON() || {};
+    restartReqs.push({ url: route.request().url(), body });
+    const m = route.request().url().match(/\/api\/terminals\/([^/]+)\/restart/);
+    const tid = m ? decodeURIComponent(m[1]) : '';
+    const t = mockTerms.find(x => x.id === tid);
+    if (t) { t.alive = true; t.hibernated = false; }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, term: t }) });
+  });
+  await page.routeWebSocket(/\/ws\/term\/term-hib-/, (ws) => {
+    ws.send(JSON.stringify({ type: 'init', data: '舊的終端機輸出\r\n' }));
+  });
+
+  // 1. 開啟冷快取休眠分頁：顯示內嵌冷快取狀態列，且工具列不重複出現喚醒鈕
+  await page.evaluate((t) => { window.TermPanel.openOrFocus(t, { focus: true }); }, coldTab);
+  const banner = page.locator('#termHibBanner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toHaveClass(/\bis-cold\b/);
+  await expect(page.locator('#termHibBadge')).toHaveText('已休眠 · 快取已過期');
+  await expect(page.locator('#termHibText')).toContainText('250k');
+  await expect(page.locator('#termHibWakeBtn')).toHaveText('仍要喚醒');
+  await expect(page.locator('#termHibSumBtn')).toBeVisible();
+  await expect(page.locator('#termRestartBtn')).toHaveClass(/\bhidden\b/);
+
+  // 2. 在休眠終端機點擊／送入鍵盤與焦點事件：絕不自動喚醒、絕不跳出 costConfirmDialog
+  await page.locator('#termStage .xterm').click();
+  await page.keyboard.type('hello');
+  await page.waitForTimeout(250);
+  expect(restartReqs).toHaveLength(0);
+  await expect(page.locator('#costConfirmDialog')).not.toHaveAttribute('open', '');
+
+  // 3. 切到熱快取休眠分頁：顯示「快取有效」與剩餘時間，且隱藏 AI 整理鈕
+  await page.evaluate((t) => { window.TermPanel.openOrFocus(t, { focus: true }); }, warmTab);
+  await expect(banner).toHaveClass(/\bis-warm\b/);
+  await expect(page.locator('#termHibBadge')).toHaveText('已休眠 · 快取有效');
+  await expect(page.locator('#termHibText')).toContainText('快取約剩');
+  await expect(page.locator('#termHibSumBtn')).toHaveClass(/\bhidden\b/);
+
+  // 4. 切回冷快取休眠分頁並點「仍要喚醒」：直接帶 confirmed: true 喚醒，不再彈第二次視窗，喚醒後橫幅自動消失
+  await page.evaluate((id) => { window.TermPanel.focusById(id, { focus: true }); }, coldTab.id);
+  await expect(page.locator('#termHibBadge')).toHaveText('已休眠 · 快取已過期');
+  await page.locator('#termHibWakeBtn').click();
+  await expect(banner).toHaveClass(/\bhidden\b/);
+  expect(restartReqs).toHaveLength(1);
+  expect(restartReqs[0].body.confirmed).toBe(true);
+  await expect(page.locator('#costConfirmDialog')).not.toHaveAttribute('open', '');
+
+  expect(errors).toEqual([]);
+});
+
+test('ADR 中文層：狀態中文顯示、點擊產生中文摘要後以中文為主標題並保留英文副標，搜尋可比對中文', async ({ page }) => {
+  await page.route('**/api/adr/list**', (route) => route.fulfill({
+    json: {
+      ok: true, repoRoot: '/tmp/demo', repoName: 'demo', adrRelDir: 'docs/adr', source: 'auto', overrideDir: '', wslDistro: '', zhAutoSummary: false,
+      adrs: [
+        { relPath: 'confirmed/sqlite.md', repoRelPath: 'docs/adr/confirmed/sqlite.md', filePath: '/tmp/demo/docs/adr/confirmed/sqlite.md', title: 'Use SQLite', status: 'confirmed', tldr: 'Keep deploy simple.', zh: null },
+        { relPath: 'observing/trace.md', repoRelPath: 'docs/adr/observing/trace.md', filePath: '/tmp/demo/docs/adr/observing/trace.md', title: 'Trace ID', status: 'observing', tldr: 'UUID vs X-Ray.', zh: null },
+      ],
+    },
+  }));
+  const zhReqs = [];
+  await page.route('**/api/adr/zh/summary', async (route) => {
+    const body = route.request().postDataJSON();
+    zhReqs.push(body.relPaths);
+    const items = {};
+    for (const rel of body.relPaths) items[rel] = { title: rel.includes('sqlite') ? '採用 SQLite' : '追蹤 ID 傳遞', tldr: '中文一句話摘要', cached: false };
+    await route.fulfill({ json: { ok: true, items, errors: {} } });
+  });
+
+  await waitForDemoTree(page);
+  await page.locator('#adrToggle').click();
+  const list = page.locator('#knList');
+  await expect(list.locator('.kn-adr-pill.is-confirmed')).toHaveText('已確認');
+  await expect(list.locator('.kn-adr-pill.is-observing')).toHaveText('觀察中');
+  expect(zhReqs).toEqual([]); // 未點擊前不應自動花 token
+
+  const zhBtn = page.locator('#knAdrZhBtn');
+  await expect(zhBtn).toBeVisible();
+  await zhBtn.click();
+  await expect(list.locator('.kn-card-title').first()).toHaveText('採用 SQLite');
+  await expect(list.locator('.kn-card-en').first()).toHaveText('Use SQLite');
+  await expect(zhBtn).toBeHidden();
+  expect(zhReqs.flat().sort()).toEqual(['confirmed/sqlite.md', 'observing/trace.md']);
+
+  await page.locator('#knSearch').fill('追蹤');
+  await expect(list.locator('.kn-card')).toHaveCount(1);
+  // 拖曳識別仍為原始 relPath（貼入沿用英文原文）
+  await expect(list.locator('.kn-card')).toHaveAttribute('data-kn-id', 'observing/trace.md');
+
+  // 閱讀器：無翻譯快取時先顯示英文＋「翻譯成中文」，翻譯後切到中文，可切回英並記住偏好
+  await page.route('**/api/adr/get**', (route) => route.fulfill({
+    json: { ok: true, adr: { relPath: 'observing/trace.md', repoRelPath: 'docs/adr/observing/trace.md', title: 'Trace ID', status: 'observing', body: '# Trace ID\n\n## Context\nUse UUID.\n', sections: [{ heading: 'Context', content: 'Use UUID.' }], zh: { title: '追蹤 ID 傳遞', tldr: '中文一句話摘要', markdown: '' } } },
+  }));
+  await page.route('**/api/adr/zh/full', (route) => route.fulfill({
+    json: { ok: true, rel: 'observing/trace.md', cached: false, zh: { title: '追蹤 ID 傳遞', tldr: '中文一句話摘要', markdown: '# 追蹤 ID\n\n## 背景\n使用 UUID。\n' } },
+  }));
+  await list.locator('[data-kn-open-adr]').click();
+  const reader = page.locator('#knReaderDialog');
+  await expect(reader).toBeVisible();
+  await expect(page.locator('#knReaderBadge')).toHaveText('觀察中');
+  await expect(reader.locator('[data-kn-lang="en"]')).toHaveAttribute('aria-pressed', 'true');
+  await reader.locator('[data-kn-translate]').click();
+  await expect(page.locator('#knReaderBody h2')).toHaveText('背景');
+  await expect(reader.locator('[data-kn-lang="zh"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#knReaderTitle')).toHaveText('追蹤 ID 傳遞');
+  await reader.locator('[data-kn-lang="en"]').click();
+  await expect(page.locator('#knReaderBody h2')).toHaveText('Context');
+  expect(await page.evaluate(() => localStorage.getItem('sm.adrReaderLang'))).toBe('en');
+  await page.locator('#knReaderClose').click();
+});
+
+test('記到 Obsidian：右鍵「快速存成卡片」預填標題、Enter 直接存收件匣，切換「記一個名詞」、Alt+K 開同一彈窗，清單超過 60 筆顯示上限提示', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+  // 模擬 vault：61 張卡（超過清單上限 60），且不寫入真實 Obsidian vault
+  const cards = Array.from({ length: 61 }, (_, i) => ({
+    name: `card-${i}`, cardId: `card-${i}`, title: `測試卡 ${i}`, folder: 'concepts', status: 'seedling', oneLiner: '', tags: [], aliases: [],
+  }));
+  await page.route('**/api/vault/concepts**', (route) => route.fulfill({
+    json: { ok: true, vaultDir: '/tmp/vault', cards, projectMaps: [], cardPasteMode: 'compact' },
+  }));
+  const saveReqs = [];
+  const onSave = async (route) => {
+    saveReqs.push({ url: route.request().url(), body: route.request().postDataJSON() });
+    await route.fulfill({ json: { ok: true, name: 'quick-card', folder: 'inbox' } });
+  };
+  await page.route('**/api/group/*/vault-save', onSave);
+  await page.route('**/api/vault/save', onSave);
+  const glossaryReqs = [];
+  await page.route('**/api/vault/glossary', async (route) => {
+    glossaryReqs.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true } });
+  });
+
+  await waitForDemoTree(page);
+
+  // 1) 右鍵節點 → 選單出現「快速存成卡片」
+  const node = page.locator('#nodes .node', { hasText: '幫我設計一個待辦清單 app' });
+  await node.click({ button: 'right' });
+  const ctxMenu = page.locator('#knNodeCtxMenu');
+  await expect(ctxMenu).toBeVisible();
+  const quick = ctxMenu.locator('[data-kn-ctx="quick"]');
+  await expect(quick).toContainText('快速存成卡片');
+  await quick.click();
+
+  // 2) 彈窗開啟，預設 intent 為收件匣，標題已從節點預填
+  const dialog = page.locator('#knCaptureDialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.kn-cap-intent[data-cap-intent="inbox"]')).toHaveAttribute('aria-checked', 'true');
+  const titleEl = page.locator('#knCapCardTitle');
+  await expect(titleEl).toBeVisible();
+  await expect(titleEl).not.toHaveValue('');
+  const title = await titleEl.inputValue();
+
+  // 3) Enter 直接送出存檔請求（已攔截），並顯示成功回饋
+  await titleEl.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => saveReqs.length).toBe(1);
+  expect(saveReqs[0].body.draft.title).toBe(title);
+  expect(saveReqs[0].body.folder).toBe('inbox');
+  await expect(dialog).not.toBeVisible();
+  await expect(page.locator('.toast')).toContainText('quick-card');
+
+  // 4) 選取節點後 Alt+K 開同一彈窗；切到「記一個名詞」顯示術語欄位
+  await node.click();
+  await page.keyboard.press('Alt+k');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.kn-cap-intent[data-cap-intent="inbox"]')).toHaveAttribute('aria-checked', 'true');
+  await dialog.locator('.kn-cap-intent[data-cap-intent="glossary"]').click();
+  await expect(dialog.locator('.kn-cap-intent[data-cap-intent="glossary"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#knGlosTerm')).toBeVisible();
+  await expect(page.locator('#knGlosDef')).toBeVisible();
+  await expect(page.locator('#knCapSaveGlossary')).toBeVisible();
+  await expect(page.locator('#knCapCardTitle')).toBeHidden();
+  await page.locator('#knCaptureClose').click();
+  await expect(dialog).not.toBeVisible();
+  expect(glossaryReqs).toEqual([]);
+  expect(saveReqs).toHaveLength(1);
+
+  // 5) 知識卡清單超過 60 筆：只渲染 60 張並附上限提示
+  await page.locator('#cardToggle').click();
+  const list = page.locator('#knList');
+  await expect(list.locator('.kn-card')).toHaveCount(60);
+  await expect(list.locator('.kn-list-cap')).toHaveText('顯示 60 / 61 筆，請用搜尋或篩選縮小範圍');
 
   expect(errors).toEqual([]);
 });

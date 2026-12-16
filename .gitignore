@@ -4,3 +4,4 @@ playwright-report/
 test/screenshots/
 test/.empty-*/
 .archify/
+debug.log

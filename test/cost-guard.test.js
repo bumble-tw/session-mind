@@ -87,18 +87,41 @@ describe('cost-guard: 分岔改道與門檻判斷', () => {
     assert.equal(guard.compactThresholdOf(new Map()), guard.DEFAULT_COMPACT_AT);
   });
 
-  it('coldCheck：超過 1 小時且上下文夠大才提示，並估算重寫成本', () => {
+  it('coldCheck：超過 1 小時且上下文夠大才提示，並依上下文大小分級（mild / high）', () => {
     const now = Date.parse('2026-12-10T10:04:00Z');
     const c = guard.coldCheck(251000, '2026-12-10T07:53:47Z', now);
     assert.equal(c.type, 'cold');
+    assert.equal(c.severity, 'high');
+    assert.equal(c.lastCallTs, '2026-12-10T07:53:47Z');
     assert.equal(c.coldEq, 502000);
     assert.equal(c.warmEq, 25100);
+    const mild = guard.coldCheck(45000, '2026-12-10T07:53:47Z', now);
+    assert.equal(mild.type, 'cold');
+    assert.equal(mild.severity, 'mild');
     assert.equal(guard.coldCheck(251000, '2026-12-10T09:30:00Z', now), null);
     assert.equal(guard.coldCheck(5000, '2026-12-10T07:00:00Z', now), null);
     assert.equal(guard.coldCheck(251000, null, now), null);
-    const msg = guard.coldMessage(c, '分岔');
+    const msg = guard.coldMessage(c, '分岔', { turnId: 'u2', canSummarize: true });
     assert.match(msg.title, /2 小時 10 分/);
     assert.match(msg.body, /251k/);
+    assert.equal(msg.dismissKey, 'cold');
+    assert.equal(msg.altAction, 'summarize');
+    assert.equal(msg.altTurnId, 'u2');
+    assert.equal(msg.altLabel, '改用 AI 整理');
+    assert.match(msg.toastText, /251k/);
+  });
+
+  it('cacheStatus：回報熱快取剩餘時間與冷快取分級', () => {
+    const now = Date.parse('2026-12-10T10:00:00Z');
+    const warm = guard.cacheStatus(120000, '2026-12-10T09:45:00Z', now);
+    assert.equal(warm.state, 'warm');
+    assert.equal(warm.remainMs, 45 * 60 * 1000);
+    assert.equal(warm.severity, 'none');
+    const unknown = guard.cacheStatus(120000, null, now);
+    assert.equal(unknown.state, 'unknown');
+    const smallCold = guard.cacheStatus(10000, '2026-12-10T08:00:00Z', now);
+    assert.equal(smallCold.state, 'cold');
+    assert.equal(smallCold.severity, 'none');
   });
 
   it('precompactMessage 建議先 /compact 再分岔，不引導摘要卡', () => {
@@ -126,5 +149,10 @@ describe('terminal: 自動休眠以輸入與 session 寫入判斷閒置', () => 
   it('沒有 session 寫入資訊時沿用舊行為（輸出也算活動）', () => {
     const t = { id: 'z', alive: true, engine: 'claude', startedAt: now - 120 * min, lastInputAt: now - 50 * min, lastOutputAt: now - 10 * min };
     assert.equal(terminal.lastActivityOf(t), now - 10 * min);
+  });
+  it('休眠模式重置序列會關閉焦點回報與滑鼠追蹤', () => {
+    assert.match(terminal.TERMINAL_MODE_RESET, /\x1b\[\?1004l/);
+    assert.match(terminal.TERMINAL_MODE_RESET, /\x1b\[\?1000l/);
+    assert.match(terminal.TERMINAL_MODE_RESET, /\x1b\[\?1006l/);
   });
 });

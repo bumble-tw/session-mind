@@ -2,7 +2,7 @@
 const path = require('path');
 const { defineConfig } = require('@playwright/test');
 
-const PORT = 4399;
+const PORT = Number(process.env.PW_PORT) || 4399;
 
 module.exports = defineConfig({
   testDir: './test',
