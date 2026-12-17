@@ -2229,7 +2229,7 @@ test('回上一個節點：HUD 按鈕在「聚焦最新節點」右側，依瀏�
   expect(errors).toEqual([]);
 });
 
-test('書籤 hover 預覽：停留約 1.5 秒畫布暫移到該節點，不切換選取與右欄；移開還原畫面，點下去則正式跳轉', async ({ page }) => {
+test('書籤 hover 預覽：停留約 0.5 秒畫布暫移到該節點，不切換選取與右欄；移開還原畫面，點下去則正式跳轉', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 860 });
   const errors = [];
   page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
@@ -2253,14 +2253,14 @@ test('書籤 hover 預覽：停留約 1.5 秒畫布暫移到該節點，不切�
   await page.mouse.up();
   const before = await world.evaluate(el => el.style.transform);
 
-  // 1. 停留不滿 1.5 秒就移開：畫面不動
+  // 1. 停留不滿 0.5 秒就移開：畫面不動
   await chip.locator('.pin-go').hover();
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(200);
   await page.locator('#sessTitle').hover();
   await page.waitForTimeout(1200);
   expect(await world.evaluate(el => el.style.transform)).toBe(before);
 
-  // 2. 停留超過 1.5 秒：畫布移到節點並標示，選取與右欄不變
+  // 2. 停留超過 0.5 秒：畫布移到節點並標示，選取與右欄不變
   await chip.locator('.pin-go').hover();
   await expect(nodeC).toHaveClass(/\bpeek\b/, { timeout: 3000 });
   expect(await world.evaluate(el => el.style.transform)).not.toBe(before);

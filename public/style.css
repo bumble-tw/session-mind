@@ -3860,13 +3860,13 @@ body.compare-picking .pin-chip:hover, body.compare-picking .concl-card:not(.skil
 }
 body.compare-picking .search-item { cursor: crosshair; }
 
-/* ---- 書籤 hover 預覽：停留時底線進度條跑 1.5 秒，到時畫布暫移到該節點；節點以脈動外框標示 ---- */
+/* ---- 書籤 hover 預覽：停留時底線進度條跑 0.5 秒，到時畫布暫移到該節點；節點以脈動外框標示 ---- */
 .pin-chip { position: relative; }  /* 不用 overflow:hidden，避免裁掉內部按鈕的焦點外框 */
 .pin-chip::after {
   content: ''; position: absolute; left: 6px; right: 6px; bottom: 1px; height: 2px; border-radius: 2px;
   background: var(--pin-c); transform: scaleX(0); transform-origin: left; pointer-events: none;
 }
-.pin-chip.peek-wait::after { transform: scaleX(1); transition: transform 1.5s linear; }
+.pin-chip.peek-wait::after { transform: scaleX(1); transition: transform .5s linear; }
 .pin-chip.peeking::after { transform: scaleX(1); }
 .pin-chip.peeking { border-color: var(--pin-c); }
 .node.peek { animation: node-peek 1.1s ease-in-out infinite; z-index: 5; }

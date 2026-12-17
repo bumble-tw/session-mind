@@ -1780,9 +1780,9 @@ $('pinList').addEventListener('click', (e) => {
   jumpToPinned(go.dataset.pinGo);
 });
 
-// ---------- 書籤 hover 預覽：停留約 1.5 秒，畫布暫時移到該節點；移開就回到原本畫面 ----------
+// ---------- 書籤 hover 預覽：停留約 0.5 秒，畫布暫時移到該節點；移開就回到原本畫面 ----------
 // 只移動畫布檢視：不切換選取、不換右欄內容、不記入「回上一個節點」歷史、不展開被摺疊的節點。
-const PIN_PEEK_DELAY = 1500;
+const PIN_PEEK_DELAY = 500;
 const pinPeek = { timer: 0, chip: null, id: null, active: false, saved: null, followLive: false };
 function setNodePeekClass(id, on) {
   if (!id) return;
