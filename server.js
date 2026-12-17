@@ -27,6 +27,7 @@ const summaries = require('./lib/summaries');
 const explore = require('./lib/explore');
 const { createKnowledgeRouter } = require('./lib/routes-knowledge');
 const httpCache = require('./lib/http-cache');
+const { searchTurns } = require('./lib/search');
 
 const PORT = Number(process.env.PORT) || 4317;
 const CLAUDE_ROOT = process.env.CLAUDE_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects');
@@ -2388,7 +2389,7 @@ const server = http.createServer(async (req, res) => {
       if (!ID_RE.test(id)) return json(res, 400, { error: 'bad id' });
       return await handleAction(req, res, `term-${tm[2]}`, id);
     }
-    const m = p.match(/^\/api\/group\/([^/]+)\/(stream|turn|open|rename|export|meta|diagram|artifact|diff|summarize|summary|conclusion|skill|skill-draft|skill-create|skill-update|delete-turn)$/);
+    const m = p.match(/^\/api\/group\/([^/]+)\/(stream|turn|open|rename|export|meta|diagram|artifact|diff|summarize|summary|conclusion|skill|skill-draft|skill-create|skill-update|delete-turn|search)$/);
     if (m) {
       const key = decodeURIComponent(m[1]);
       if (!ID_RE.test(key)) return json(res, 400, { error: 'bad key' });
@@ -2544,6 +2545,12 @@ const server = http.createServer(async (req, res) => {
           'Content-Security-Policy': 'sandbox allow-scripts allow-downloads allow-popups allow-forms allow-modals',
         });
         return res.end(embedHtml);
+      }
+      if (m[2] === 'search') {
+        // 節點全文檢索：在記憶體中的完整回合內容（含截斷前的回覆、工具摘要、摘要、標註）搜尋關鍵字
+        const q = url.searchParams.get('q') || '';
+        const { a } = await buildGroup(key, { includePayload: false });
+        return json(res, 200, searchTurns(a.turns, a.out, q, { getAnn: (id) => annotations.get(id) }));
       }
       if (m[2] === 'export') {
         const data = await exportGroup(key);

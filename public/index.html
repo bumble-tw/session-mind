@@ -158,7 +158,7 @@
         <div id="knListMore" class="kn-list-more muted hidden" role="status"></div>
       </div>
     </section>
-    <div id="comparePickHint" class="compare-pick-hint hidden" role="status" aria-live="polite">點選畫布上要並排比較的節點 · <kbd>Esc</kbd> 取消</div>
+    <div id="comparePickHint" class="compare-pick-hint hidden" role="status" aria-live="polite">點選畫布節點、書籤、結論卡片或檢索結果來並排比較 · <kbd>Esc</kbd> 取消</div>
     <div id="empty" class="empty">選擇左側的對話，或按「新對話」啟動終端機。</div>
     <div id="newSessionOverlay" class="new-session-overlay hidden" role="status" aria-live="polite">
       <div class="nso-card">
@@ -179,7 +179,23 @@
         <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
       </button>
     </div>
+    <section id="searchPanel" class="search-panel hidden" role="dialog" aria-modal="false" aria-labelledby="searchPanelTitle">
+      <div class="search-head">
+        <span id="searchPanelTitle" class="search-title">節點全文檢索</span>
+        <button type="button" id="searchCloseBtn" class="icon-btn icon-btn-sm" title="關閉檢索（Esc）" aria-label="關閉節點全文檢索"></button>
+      </div>
+      <div class="search-bar">
+        <input type="search" id="searchInput" class="search-input" placeholder="搜尋提問、回覆、工具、摘要、名稱、備註、標籤…" aria-label="搜尋節點內容" aria-controls="searchResults" autocomplete="off" spellcheck="false">
+      </div>
+      <div id="searchStatus" class="search-status muted" role="status" aria-live="polite"></div>
+      <div id="searchResults" class="search-results" role="listbox" aria-label="檢索結果"></div>
+      <div class="search-foot muted"><kbd>↑</kbd><kbd>↓</kbd> 選擇 · <kbd>Enter</kbd> 開啟 · <kbd>Ctrl</kbd>＋<kbd>Enter</kbd> 並排比較 · 空白分隔多個關鍵字</div>
+    </section>
     <div class="canvas-hud" role="group" aria-label="畫布檢視控制">
+      <button id="searchBtn" type="button" class="hud-btn" title="節點全文檢索（Ctrl+Shift+F）" aria-label="節點全文檢索" aria-expanded="false" aria-controls="searchPanel" disabled>
+        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+      </button>
+      <span class="hud-sep" aria-hidden="true"></span>
       <div id="layoutSwitch" class="hud-seg" role="group" aria-label="切換節點排版模式">
         <button type="button" data-layout="mindmap" class="hud-btn on" aria-pressed="true" aria-label="心智圖模式" title="心智圖模式（由左向右展開）">
           <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="9" width="6" height="6" rx="1.5"/><rect x="16" y="3" width="6" height="6" rx="1.5"/><rect x="16" y="15" width="6" height="6" rx="1.5"/><path d="M8 12h3c1.8 0 2-6 5-6"/><path d="M8 12h3c1.8 0 2 6 5 6"/></svg>
@@ -220,6 +236,9 @@
       </button>
       <button id="fitBtn" type="button" class="hud-btn" title="聚焦最新節點並恢復自動跟隨" aria-label="聚焦最新節點並恢復自動跟隨">
         <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/></svg>
+      </button>
+      <button id="navBackBtn" type="button" class="hud-btn" title="回上一個節點（Alt+←）" aria-label="回上一個節點" disabled>
+        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
       </button>
     </div>
   </main>

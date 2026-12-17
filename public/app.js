@@ -57,9 +57,16 @@ function setTreeData(tree) {
   if (tree && Array.isArray(tree.turns)) {
     for (const t of tree.turns) state.turnById.set(t.id, t);
   }
+  const sb = document.getElementById('searchBtn');
+  if (sb) sb.disabled = !tree;
 }
 // 並排比較窗狀態（右欄左側的唯讀節點檢視；邏輯見「並排比較窗」段落）
 const compareState = { id: null, picking: false, seq: 0, sig: '', full: false, stale: false };
+// 節點全文檢索狀態（邏輯見「節點全文檢索」段落）；hits 供 renderTree 為命中節點加上外框
+const searchState = { open: false, q: '', seq: 0, timer: 0, results: [], active: -1, hits: new Set(), groupKey: '', treeSig: '' };
+// 「回上一個節點」歷史：依序記錄離開過的節點 id（邏輯見「回上一個節點」段落）
+const navState = { stack: [], goingBack: false };
+const NAV_HISTORY_MAX = 50;
 const findTurn = (id) => (id ? state.turnById.get(id) || null : null);
 
 const elCanvas = $('canvas');
@@ -1145,6 +1152,9 @@ function openGroup(g, { autoTerm = true } = {}) {
   state.loadHoverSumId = null;
   state.edgeJump = { key: null, originId: null, targetId: null };
   closeDigestMenu();
+  closeSearch({ clear: true });
+  navState.stack = [];
+  syncNavBackBtn();
   renderTermContextBar();
   lastEdgeSig = '';
   nodeDomCache.clear();
@@ -1761,9 +1771,115 @@ function jumpToPinned(id) {
 
 $('pinList').addEventListener('click', (e) => {
   const off = e.target.closest('[data-pin-off]');
-  if (off) { e.stopPropagation(); toggleNodePin(off.dataset.pinOff, false); return; }
+  if (off) { e.stopPropagation(); endPinPeek({ restore: true }); toggleNodePin(off.dataset.pinOff, false); return; }
   const go = e.target.closest('[data-pin-go]');
-  if (go) jumpToPinned(go.dataset.pinGo);
+  if (!go) return;
+  if (compareFromList(e, go.dataset.pinGo)) { endPinPeek({ restore: true }); return; }
+  // 預覽中直接點下去：視同正式跳轉，不還原畫面
+  endPinPeek({ restore: false });
+  jumpToPinned(go.dataset.pinGo);
+});
+
+// ---------- 書籤 hover 預覽：停留約 1.5 秒，畫布暫時移到該節點；移開就回到原本畫面 ----------
+// 只移動畫布檢視：不切換選取、不換右欄內容、不記入「回上一個節點」歷史、不展開被摺疊的節點。
+const PIN_PEEK_DELAY = 1500;
+const pinPeek = { timer: 0, chip: null, id: null, active: false, saved: null, followLive: false };
+function setNodePeekClass(id, on) {
+  if (!id) return;
+  const rec = nodeDomCache.get(id);
+  const el = (rec && rec.el) || document.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
+  if (!el) return;
+  el.classList.toggle('peek', on);
+  if (rec) rec.cls = el.className;
+}
+function applyViewSmooth() {
+  if (smoothPanTimer) clearTimeout(smoothPanTimer);
+  elCanvas.classList.add('smooth-pan');
+  applyView();
+  smoothPanTimer = setTimeout(() => { elCanvas.classList.remove('smooth-pan'); smoothPanTimer = null; }, 240);
+}
+function schedulePinPeek(chip, id) {
+  if (pinPeek.id === id) {
+    // 書籤列被重繪（樹更新）時元素會換新：沿用同一次預覽，只更新元素參照與樣式
+    if (pinPeek.chip !== chip) {
+      if (pinPeek.chip) pinPeek.chip.classList.remove('peek-wait', 'peeking');
+      pinPeek.chip = chip;
+      if (pinPeek.active) chip.classList.add('peeking');
+      else if (pinPeek.timer) chip.classList.add('peek-wait');
+    }
+    return;
+  }
+  endPinPeek({ restore: true });
+  pinPeek.chip = chip;
+  pinPeek.id = id;
+  chip.classList.add('peek-wait');
+  pinPeek.timer = setTimeout(() => startPinPeek(id), PIN_PEEK_DELAY);
+}
+function startPinPeek(id) {
+  pinPeek.timer = 0;
+  if (pinPeek.chip) pinPeek.chip.classList.remove('peek-wait');
+  // 比較窗蓋住畫布、或右欄是窄螢幕抽屜時，移動畫布也看不到：略過
+  if (compareState.id || !state.tree || pinPeek.id !== id) return;
+  const node = (state.lastNodes || []).find(n => n.id === id);
+  if (!node) {
+    toast('這個書籤的節點目前被摺疊或隱藏，點擊書籤才會展開並跳過去', 2400);
+    return;
+  }
+  pinPeek.saved = { x: state.view.x, y: state.view.y };
+  pinPeek.followLive = state.followLive;
+  pinPeek.active = true;
+  state.followLive = false; // 預覽期間不被「跟隨最新節點」拉走
+  if (pinPeek.chip) pinPeek.chip.classList.add('peeking');
+  const k = state.view.k;
+  const c = elCanvas.getBoundingClientRect();
+  state.view.x = c.width / 2 - (node.x + (node.w || NODE_W) / 2) * k;
+  state.view.y = c.height / 2 - (node.y + (node.h || 72) / 2) * k;
+  applyViewSmooth();
+  minimapPoke();
+  setNodePeekClass(id, true);
+}
+function endPinPeek({ restore = true } = {}) {
+  if (pinPeek.timer) { clearTimeout(pinPeek.timer); pinPeek.timer = 0; }
+  if (pinPeek.chip) pinPeek.chip.classList.remove('peek-wait', 'peeking');
+  if (pinPeek.active) {
+    setNodePeekClass(pinPeek.id, false);
+    if (restore && pinPeek.saved) {
+      state.view.x = pinPeek.saved.x;
+      state.view.y = pinPeek.saved.y;
+      state.followLive = pinPeek.followLive;
+      applyViewSmooth();
+      minimapPoke();
+    }
+  }
+  pinPeek.chip = null;
+  pinPeek.id = null;
+  pinPeek.active = false;
+  pinPeek.saved = null;
+}
+$('pinList').addEventListener('pointerover', (e) => {
+  if (e.pointerType === 'touch') return;
+  const go = e.target.closest('[data-pin-go]');
+  const chip = go && go.closest('.pin-chip');
+  if (!chip) { if (pinPeek.id && !e.target.closest('.pin-chip')) endPinPeek({ restore: true }); return; }
+  schedulePinPeek(chip, go.dataset.pinGo);
+});
+$('pinList').addEventListener('pointerout', (e) => {
+  if (!pinPeek.id) return;
+  const to = e.relatedTarget;
+  const goTo = to && to.closest ? to.closest('[data-pin-go]') : null;
+  if (goTo && goTo.dataset.pinGo === pinPeek.id) return;
+  endPinPeek({ restore: true });
+});
+// 鍵盤使用者：焦點移到書籤上同樣延遲預覽，離開焦點時還原
+$('pinList').addEventListener('focusin', (e) => {
+  const go = e.target.closest('[data-pin-go]');
+  if (go && go.matches(':focus-visible')) schedulePinPeek(go.closest('.pin-chip'), go.dataset.pinGo);
+});
+$('pinList').addEventListener('focusout', (e) => {
+  if (!pinPeek.id) return;
+  const to = e.relatedTarget;
+  if (to && to.closest && to.closest('[data-pin-go]') && to.closest('[data-pin-go]').dataset.pinGo === pinPeek.id) return;
+  endPinPeek({ restore: true });
 });
 // Alt+1~9：跳至第 N 個書籤（終端機或輸入框有焦點時不攔截）
 document.addEventListener('keydown', (e) => {
@@ -1815,7 +1931,9 @@ function renderJumpMenu() {
 $('jumpSelect').addEventListener('change', () => {
   const id = $('jumpSelect').value;
   $('jumpSelect').value = '';
-  if (id) jumpToPinned(id);
+  if (!id) return;
+  if (compareFromList(null, id)) return;
+  jumpToPinned(id);
 });
 
 // ---------- 畫布小地圖：拖動／縮放時浮現，停 2 秒後淡出；可固定顯示；點擊或拖曳移動檢視 ----------
@@ -2071,6 +2189,7 @@ function renderTree() {
       isRunning ? 'running' : '',
       state.selected === n.id ? 'sel' : '',
       compareState.id === n.id ? 'cmp' : '',
+      searchState.hits.has(n.id) ? 'srch-hit' : '',
     ].filter(Boolean).join(' ');
 
     const ann = n.ann || null;
@@ -3543,7 +3662,7 @@ function scheduleView() {
 
 let drag = null, dragMoved = false;
 elCanvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || state.pendingNew || e.target.closest('.canvas-hud, .minimap, .concl-drawer, .new-session-overlay, button')) return;
+  if (e.button !== 0 || state.pendingNew || e.target.closest('.canvas-hud, .minimap, .concl-drawer, .search-panel, .new-session-overlay, button')) return;
   stopSmoothPan();
   drag = { sx: e.clientX, sy: e.clientY, x: state.view.x, y: state.view.y };
   dragMoved = false;
@@ -3570,8 +3689,8 @@ window.addEventListener('pointerup', () => {
   setTimeout(() => { dragMoved = false; }, 0);
 });
 elCanvas.addEventListener('wheel', (e) => {
-  if (e.target.closest('.knowledge-body')) {
-    // 知識卡／ADR 下滑窗交由原生垂直捲動，不觸發畫布縮放或結論輪播
+  if (e.target.closest('.knowledge-body, .search-panel')) {
+    // 知識卡／ADR 下滑窗、檢索結果清單交由原生垂直捲動，不觸發畫布縮放或結論輪播
     e.stopPropagation();
     return;
   }
@@ -3750,6 +3869,8 @@ function makeDetailElement(html) {
 }
 
 function highlightNode(id) {
+  // 選取換到另一個節點時，把原本的節點記進「回上一個節點」歷史（回上一步本身不記錄）
+  if (id && state.selected && state.selected !== id && !navState.goingBack) pushNavHistory(state.selected);
   state.selected = id;
   document.querySelectorAll('.node.sel').forEach(el => {
     el.classList.remove('sel');
@@ -4553,6 +4674,7 @@ document.addEventListener('keydown', (e) => {
   // 焦點在終端機或 modal dialog 裡時，不要把 Esc 吃掉（終端機裡的 Claude Code 需要 Esc）
   if (e.key === 'Escape' && !e.target.closest('#termPanel, dialog, .rename-input') && !document.querySelector('dialog[open]')) {
     if (isNarrow() && !$('side').classList.contains('hidden')) setSideOpen(false);
+    else if (searchState.open) closeSearch();
     else if (compareState.picking) setComparePicking(false);
     else if (compareState.id) closeCompare();
     else closeDetail();
@@ -4568,6 +4690,8 @@ function compareAvailable() {
 function setComparePicking(on) {
   compareState.picking = !!on && compareAvailable();
   $('canvas').classList.toggle('compare-picking', compareState.picking);
+  // 書籤列（終端機上方）與結論抽屜也可挑選：用 body class 讓它們一起顯示挑選游標
+  document.body.classList.toggle('compare-picking', compareState.picking);
   $('comparePickHint').classList.toggle('hidden', !compareState.picking);
   $('detailCompareBtn').setAttribute('aria-pressed', String(compareState.picking || !!compareState.id));
 }
@@ -4768,6 +4892,265 @@ $('compareBody').addEventListener('click', (e) => {
   }
   const diffBtn = e.target.closest('[data-cmp-diff-expand]');
   if (diffBtn) openDiffModal(diffBtn.dataset.cmpDiffExpand);
+});
+
+// 書籤列、結論抽屜、跳轉選單、檢索結果共用：挑選模式中，或右欄開啟時 Ctrl／⌘＋點 → 放進並排比較窗
+// 回傳 true 代表已處理（呼叫端不要再跳轉／切換右欄）
+function compareFromList(e, id) {
+  const wants = compareState.picking || !!(e && (e.ctrlKey || e.metaKey));
+  if (!wants || !id || !compareAvailable()) return false;
+  if (e && e.preventDefault) { e.preventDefault(); e.stopPropagation(); }
+  if (!findTurn(id)) { toast('找不到這個節點（可能已被刪除）', 2600); return true; }
+  if (id === state.selected) { toast('這個節點已經在右欄了，請選另一個節點', 2200); return true; }
+  openCompare(id);
+  return true;
+}
+
+// ---------- 節點全文檢索（畫布 HUD 的放大鏡；Ctrl+Shift+F） ----------
+// 後端 /search 對記憶體中的完整回合內容搜尋（畫布上的節點文字是截斷版，前端無法自己做全文）。
+// 點結果：跳到節點並開右欄；Ctrl／⌘＋點或 Ctrl+Enter：放進並排比較窗。命中節點在畫布上加外框。
+function markSearchHits() {
+  document.querySelectorAll('.node.srch-hit').forEach(el => {
+    if (searchState.hits.has(el.dataset.id)) return;
+    el.classList.remove('srch-hit');
+    const rec = nodeDomCache.get(el.dataset.id);
+    if (rec) rec.cls = el.className;
+  });
+  for (const id of searchState.hits) {
+    const rec = nodeDomCache.get(id);
+    const el = (rec && rec.el) || document.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
+    if (el && !el.classList.contains('srch-hit')) {
+      el.classList.add('srch-hit');
+      if (rec) rec.cls = el.className;
+    }
+  }
+}
+function openSearch() {
+  if (!state.tree || !state.current) return;
+  const panel = $('searchPanel');
+  const wasOpen = searchState.open;
+  searchState.open = true;
+  panel.classList.remove('hidden');
+  $('searchBtn').classList.add('on');
+  $('searchBtn').setAttribute('aria-expanded', 'true');
+  const input = $('searchInput');
+  input.focus();
+  input.select();
+  // 重新開啟時以目前內容重跑一次（對話可能已有新回合）
+  if (!wasOpen && input.value.trim()) runSearch(input.value);
+}
+function closeSearch({ clear = false } = {}) {
+  const panel = document.getElementById('searchPanel');
+  if (!panel) return;
+  const wasOpen = searchState.open;
+  searchState.open = false;
+  clearTimeout(searchState.timer);
+  searchState.seq++;
+  panel.classList.add('hidden');
+  const btn = document.getElementById('searchBtn');
+  if (btn) { btn.classList.remove('on'); btn.setAttribute('aria-expanded', 'false'); }
+  if (clear) {
+    searchState.q = '';
+    searchState.results = [];
+    searchState.active = -1;
+    const input = document.getElementById('searchInput');
+    if (input) input.value = '';
+    const list = document.getElementById('searchResults');
+    if (list) list.innerHTML = '';
+    const st = document.getElementById('searchStatus');
+    if (st) st.textContent = '';
+  }
+  if (searchState.hits.size) { searchState.hits = new Set(); markSearchHits(); }
+  if (wasOpen && btn && panel.contains(document.activeElement)) btn.focus();
+}
+function scheduleSearch() {
+  clearTimeout(searchState.timer);
+  searchState.timer = setTimeout(() => runSearch($('searchInput').value), 220);
+}
+async function runSearch(raw) {
+  const q = String(raw || '').replace(/\s+/g, ' ').trim();
+  const seq = ++searchState.seq;
+  searchState.q = q;
+  if (!q || !state.current) {
+    searchState.results = [];
+    searchState.active = -1;
+    searchState.hits = new Set();
+    markSearchHits();
+    $('searchResults').innerHTML = '';
+    $('searchStatus').textContent = q ? '' : '輸入關鍵字開始搜尋';
+    return;
+  }
+  const groupKey = state.current.key;
+  $('searchStatus').textContent = '搜尋中…';
+  let d;
+  try {
+    const r = await fetch(groupUrl('search') + `?q=${encodeURIComponent(q)}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    d = await r.json();
+  } catch (err) {
+    if (seq === searchState.seq) $('searchStatus').textContent = `搜尋失敗：${err.message || err}`;
+    return;
+  }
+  if (seq !== searchState.seq || !searchState.open || !state.current || state.current.key !== groupKey) return;
+  searchState.results = Array.isArray(d.results) ? d.results : [];
+  searchState.active = searchState.results.length ? 0 : -1;
+  searchState.hits = new Set(searchState.results.map(x => x.id));
+  markSearchHits();
+  $('searchStatus').textContent = d.total
+    ? `找到 ${d.total} 個節點${d.truncated ? `（只列出前 ${searchState.results.length} 個，請加更多關鍵字縮小範圍）` : ''}`
+    : '沒有符合的節點';
+  renderSearchResults();
+}
+function snippetHtml(sn) {
+  if (!sn || typeof sn.text !== 'string') return '';
+  const text = sn.text;
+  const marks = Array.isArray(sn.marks) ? sn.marks : [];
+  let out = '';
+  let pos = 0;
+  for (const [a, b] of marks) {
+    if (!(a >= pos && b > a && b <= text.length)) continue;
+    out += esc(text.slice(pos, a)) + `<mark>${esc(text.slice(a, b))}</mark>`;
+    pos = b;
+  }
+  return out + esc(text.slice(pos));
+}
+function renderSearchResults() {
+  const list = $('searchResults');
+  const res = searchState.results;
+  list.innerHTML = res.map((r, i) => {
+    const t = findTurn(r.id);
+    const title = turnDisplayTitle(r.id, '') || (t && t.kind === 'summary' ? 'AI 摘要' : '（未命名節點）');
+    const onCanvas = !!t;
+    const other = (r.fields || []).filter(f => f !== r.field).length;
+    return `<div class="search-item${i === searchState.active ? ' active' : ''}${state.selected === r.id ? ' is-sel' : ''}${compareState.id === r.id ? ' is-cmp' : ''}" role="option" id="srch-opt-${i}" data-srch-id="${esc(r.id)}" data-srch-idx="${i}" aria-selected="${i === searchState.active}" title="點擊跳至節點；Ctrl＋點擊放進並排比較">
+      <div class="search-item-head">
+        <span class="search-kind" aria-hidden="true">${nodeTypeIcon(r.kind)}</span>
+        <span class="search-item-title">${esc(title)}</span>
+        <span class="search-field">${esc(r.fieldLabel || '')}${other ? ` +${other}` : ''}</span>
+      </div>
+      <div class="search-snippet">${snippetHtml(r.snippet)}</div>
+      ${onCanvas ? '' : '<div class="search-gone muted">這個節點已不在目前的畫布上</div>'}
+    </div>`;
+  }).join('');
+  syncSearchActive({ scroll: false });
+}
+function syncSearchActive({ scroll = true } = {}) {
+  const input = $('searchInput');
+  const items = $('searchResults').querySelectorAll('.search-item');
+  items.forEach((el, i) => {
+    const on = i === searchState.active;
+    el.classList.toggle('active', on);
+    el.setAttribute('aria-selected', String(on));
+    if (on && scroll) el.scrollIntoView({ block: 'nearest' });
+  });
+  if (searchState.active >= 0 && items[searchState.active]) input.setAttribute('aria-activedescendant', `srch-opt-${searchState.active}`);
+  else input.removeAttribute('aria-activedescendant');
+}
+function openSearchResult(id, { compare = false } = {}) {
+  if (!id) return;
+  if (compareFromList({ ctrlKey: compare }, id)) { renderSearchResults(); return; }
+  if (compare) { toast('並排比較需要先開啟右欄（先點一個節點）；窄螢幕不支援', 2600); return; }
+  if (!findTurn(id)) { toast('找不到這個節點（可能已被刪除）', 2600); return; }
+  jumpToPinned(id);
+  if ($('detail').classList.contains('hidden')) selectTurn(id);
+  renderSearchResults();
+}
+$('searchBtn').addEventListener('click', () => { if (searchState.open) closeSearch(); else openSearch(); });
+$('searchCloseBtn').innerHTML = ico('x', 'ico ico-sm');
+$('searchCloseBtn').addEventListener('click', () => closeSearch());
+$('searchInput').addEventListener('input', scheduleSearch);
+$('searchInput').addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  const n = searchState.results.length;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    closeSearch();
+    return;
+  }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!n) return;
+    e.preventDefault();
+    searchState.active = (searchState.active + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+    syncSearchActive();
+    return;
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    // 打完字立刻按 Enter：先把待執行的搜尋跑完再開第一筆
+    if (searchState.q !== $('searchInput').value.replace(/\s+/g, ' ').trim()) {
+      clearTimeout(searchState.timer);
+      runSearch($('searchInput').value);
+      return;
+    }
+    const r = searchState.results[searchState.active];
+    if (r) openSearchResult(r.id, { compare: e.ctrlKey || e.metaKey });
+  }
+});
+$('searchResults').addEventListener('click', (e) => {
+  const item = e.target.closest('[data-srch-id]');
+  if (!item) return;
+  searchState.active = Number(item.dataset.srchIdx) || 0;
+  syncSearchActive({ scroll: false });
+  openSearchResult(item.dataset.srchId, { compare: e.ctrlKey || e.metaKey });
+});
+// Ctrl+Shift+F（⌘+Shift+F）：開啟／聚焦節點全文檢索；終端機有焦點時不攔截
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.isComposing) return;
+  if (e.key !== 'F' && e.key !== 'f') return;
+  const el = document.activeElement;
+  if (el && el.closest && el.closest('.xterm')) return;
+  if (!state.tree) return;
+  e.preventDefault();
+  openSearch();
+});
+
+// ---------- 回上一個節點（畫布 HUD「聚焦最新節點」右側；Alt+←） ----------
+// 任何方式換選取（點節點、書籤、結論、檢索結果、連線跳躍、跟隨最新節點）都會把離開的節點記下來；
+// 按下時跳回最近一個仍存在的節點，並展開被摺疊的祖先。切換對話時清空。
+function pushNavHistory(id) {
+  const s = navState.stack;
+  if (s[s.length - 1] === id) return;
+  s.push(id);
+  if (s.length > NAV_HISTORY_MAX) s.splice(0, s.length - NAV_HISTORY_MAX);
+  syncNavBackBtn();
+}
+function navBackTarget() {
+  const s = navState.stack;
+  // 丟掉已被刪除、或就是目前選取的節點
+  while (s.length && (!findTurn(s[s.length - 1]) || s[s.length - 1] === state.selected)) s.pop();
+  return s.length ? s[s.length - 1] : null;
+}
+function syncNavBackBtn() {
+  const btn = document.getElementById('navBackBtn');
+  if (!btn) return;
+  const id = navState.stack.length ? navState.stack[navState.stack.length - 1] : null;
+  btn.disabled = !id;
+  const name = id ? (turnDisplayTitle(id, id === 'root' ? '起點' : '') || '（未命名節點）') : '';
+  btn.title = id ? `回上一個節點（Alt+←）：${name.length > 40 ? name.slice(0, 40) + '…' : name}` : '回上一個節點（Alt+←）：目前沒有上一個節點';
+}
+function navBack() {
+  const id = navBackTarget();
+  if (!id) { syncNavBackBtn(); return; }
+  navState.stack.pop();
+  navState.goingBack = true;
+  try {
+    jumpToPinned(id);
+    // 右欄關著時 jumpToPinned 只高亮不開右欄，這裡同樣只高亮，維持使用者原本的版面
+  } finally {
+    navState.goingBack = false;
+  }
+  syncNavBackBtn();
+}
+$('navBackBtn').addEventListener('click', navBack);
+document.addEventListener('keydown', (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing || e.key !== 'ArrowLeft') return;
+  const el = document.activeElement;
+  if (el && (el.closest('.xterm') || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+  if (!state.tree) return;
+  // 避免瀏覽器把 Alt+← 當成「上一頁」離開應用程式
+  e.preventDefault();
+  navBack();
 });
 
 // ---------- 左右面板拖拉寬度（桌機模式，窄螢幕自動交由抽屜 CSS 控制） ----------
@@ -6034,7 +6417,9 @@ $('conclList').addEventListener('click', (e) => {
     return;
   }
   const go = e.target.closest('[data-concl-go]');
-  if (go) jumpToPinned(go.dataset.conclGo);
+  if (!go) return;
+  if (compareFromList(e, go.dataset.conclGo)) return;
+  jumpToPinned(go.dataset.conclGo);
 });
 $('conclList').addEventListener('pointerover', (e) => {
   if (document.body.classList.contains('hud-linking')) return;  // 拖曳中不重繪，避免換掉拖曳來源元素

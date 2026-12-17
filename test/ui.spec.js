@@ -2068,3 +2068,227 @@ test('並排比較：右欄開啟時可挑選（按鈕或 Ctrl＋點）另一節
 
   expect(errors).toEqual([]);
 });
+
+test('並排比較：挑選模式或 Ctrl＋點時，書籤列與結論卡片也能放進比較窗（不切換右欄）', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  await waitForDemoTree(page);
+
+  const compare = page.locator('#compare');
+  const nodeA = page.locator('#nodes .node', { hasText: '幫我設計一個待辦清單 app' });
+  const nodeB = page.locator('#nodes .node', { hasText: '改用 CLI，Python' });
+  const bId = await nodeB.getAttribute('data-id');
+
+  // 把 B 加入書籤與結論抽屜
+  await nodeB.hover();
+  await nodeB.locator('[data-act="toggle-pin"]').click();
+  await expect(page.locator('#pinList .pin-chip')).toHaveCount(1);
+  await nodeB.hover();
+  await nodeB.locator('[data-act="concl"]').click();
+  const card = page.locator(`#conclList .concl-card[data-concl-id="${bId}"]:not(.is-clone)`);
+  await expect(card).toHaveCount(1);
+
+  await nodeA.click();
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+
+  // 1. 挑選模式 → 點書籤 → 進比較窗，右欄不變
+  await page.locator('#detailCompareBtn').click();
+  await expect(page.locator('body')).toHaveClass(/\bcompare-picking\b/);
+  await page.locator('#pinList .pin-go').click();
+  await expect(compare).not.toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#compareBody .msg.user')).toContainText('改用 CLI，Python');
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  await expect(page.locator('body')).not.toHaveClass(/\bcompare-picking\b/);
+  await page.locator('#compareCloseBtn').click();
+  await expect(compare).toHaveClass(/\bhidden\b/);
+
+  // 2. Ctrl＋點結論卡片 → 進比較窗
+  if (!(await card.isVisible())) await page.locator('#conclToggle').click();
+  await card.locator('.concl-go').click({ modifiers: ['Control'] });
+  await expect(compare).not.toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#compareBody .msg.user')).toContainText('改用 CLI，Python');
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  await page.locator('#compareCloseBtn').click();
+
+  // 3. 一般點書籤仍是跳轉並切換右欄
+  await page.locator('#pinList .pin-go').click();
+  await expect(page.locator('#detailBody .msg.user')).toContainText('改用 CLI，Python');
+  await expect(compare).toHaveClass(/\bhidden\b/);
+
+  // 清理：移除書籤與結論
+  await page.locator('#pinList .pin-x').click();
+  await expect(page.locator('#pinList .pin-chip')).toHaveCount(0);
+  await card.locator('.concl-x').click();
+  await expect(page.locator(`#conclList .concl-card[data-concl-id="${bId}"]`)).toHaveCount(0);
+
+  expect(errors).toEqual([]);
+});
+
+test('節點全文檢索：HUD 放大鏡開啟，可搜尋回覆全文與標註，點結果跳轉、Ctrl+Enter 並排比較、Esc 關閉', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  await waitForDemoTree(page);
+
+  const panel = page.locator('#searchPanel');
+  const input = page.locator('#searchInput');
+  const nodeA = page.locator('#nodes .node', { hasText: '幫我設計一個待辦清單 app' });
+  const nodeB = page.locator('#nodes .node', { hasText: '改用 CLI，Python' });
+
+  // 入口在畫布 HUD 內，與其他工具並列
+  await expect(page.locator('.canvas-hud #searchBtn')).toBeEnabled();
+  await page.locator('#searchBtn').click();
+  await expect(panel).toBeVisible();
+  await expect(input).toBeFocused();
+
+  // 1. 搜尋只出現在回覆裡的文字 → 命中 A，片段標出關鍵字，畫布節點加外框
+  await input.fill('兩種做法');
+  const items = page.locator('#searchResults .search-item');
+  await expect(items).toHaveCount(1);
+  await expect(items.first().locator('.search-field')).toContainText('回覆');
+  await expect(items.first().locator('mark')).toHaveText('兩種做法');
+  await expect(page.locator('#searchStatus')).toContainText('找到 1 個節點');
+  await expect(nodeA).toHaveClass(/\bsrch-hit\b/);
+
+  // 2. 點結果 → 開右欄顯示該節點，面板保留
+  await items.first().click();
+  await expect(page.locator('#detail')).not.toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  await expect(panel).toBeVisible();
+
+  // 3. 沒有結果
+  await input.fill('完全不存在的字串zzz');
+  await expect(page.locator('#searchStatus')).toHaveText('沒有符合的節點');
+  await expect(items).toHaveCount(0);
+  await expect(page.locator('#nodes .node.srch-hit')).toHaveCount(0);
+
+  // 4. 鍵盤：輸入後 Ctrl+Enter → 放進並排比較窗（右欄仍是 A）
+  await input.fill('CLI Python');
+  await expect(items.first()).toContainText('改用 CLI，Python');
+  await input.press('Control+Enter');
+  await expect(page.locator('#compare')).not.toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#compareBody .msg.user')).toContainText('改用 CLI，Python');
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  await expect(nodeB).toHaveClass(/\bcmp\b/);
+  // 檢索面板浮在比較窗之上，可繼續操作
+  await expect(panel).toBeVisible();
+
+  // 5. Esc 先關檢索面板（比較窗與右欄保留），命中外框清除
+  await input.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(page.locator('#compare')).not.toHaveClass(/\bhidden\b/);
+  await expect(page.locator('#nodes .node.srch-hit')).toHaveCount(0);
+  await page.locator('#compareCloseBtn').click();
+
+  // 6. Ctrl+Shift+F 重新開啟並保留上次關鍵字
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press('Control+Shift+F');
+  await expect(panel).toBeVisible();
+  await expect(input).toHaveValue('CLI Python');
+  await expect(items.first()).toContainText('改用 CLI，Python');
+  await page.locator('#searchCloseBtn').click();
+  await expect(panel).toBeHidden();
+
+  expect(errors).toEqual([]);
+});
+
+test('回上一個節點：HUD 按鈕在「聚焦最新節點」右側，依瀏覽順序跳回，Alt+← 同效，切換節點歷史逐一回退', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  await waitForDemoTree(page);
+
+  const back = page.locator('#navBackBtn');
+  // 位置：緊接在 #fitBtn 之後
+  expect(await page.locator('#fitBtn + #navBackBtn').count()).toBe(1);
+
+  const nodeA = page.locator('#nodes .node', { hasText: '幫我設計一個待辦清單 app' });
+  const nodeB = page.locator('#nodes .node', { hasText: '改用 CLI，Python' });
+  const nodeC = page.locator('#nodes .node', { hasText: '加上拖曳排序' });
+
+  await nodeA.click();
+  await nodeB.click();
+  await nodeC.click();
+  await expect(nodeC).toHaveClass(/\bsel\b/);
+  await expect(back).toBeEnabled();
+  await expect(back).toHaveAttribute('title', /改用 CLI，Python/);
+
+  await back.click();
+  await expect(nodeB).toHaveClass(/\bsel\b/);
+  await expect(page.locator('#detailBody .msg.user')).toContainText('改用 CLI，Python');
+
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(nodeA).toHaveClass(/\bsel\b/);
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+
+  // 回退不會把來源推回歷史：再按一次要回到 A 之前（自動選取的最新節點），而不是 B
+  await expect(back).not.toHaveAttribute('title', /改用 CLI，Python/);
+
+  expect(errors).toEqual([]);
+});
+
+test('書籤 hover 預覽：停留約 1.5 秒畫布暫移到該節點，不切換選取與右欄；移開還原畫面，點下去則正式跳轉', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  await waitForDemoTree(page);
+
+  const nodeA = page.locator('#nodes .node', { hasText: '幫我設計一個待辦清單 app' });
+  const nodeC = page.locator('#nodes .node', { hasText: '加上拖曳排序' });
+  await nodeC.hover();
+  await nodeC.locator('[data-act="toggle-pin"]').click();
+  const chip = page.locator('#pinList .pin-chip');
+  await expect(chip).toHaveCount(1);
+
+  await nodeA.click();
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  // 先把畫布拖離書籤節點，確保預覽一定會移動畫面
+  const world = page.locator('#world');
+  const cv = await page.locator('#canvas').boundingBox();
+  await page.mouse.move(cv.x + 40, cv.y + cv.height - 120);
+  await page.mouse.down();
+  await page.mouse.move(cv.x + 400, cv.y + cv.height - 60, { steps: 6 });
+  await page.mouse.up();
+  const before = await world.evaluate(el => el.style.transform);
+
+  // 1. 停留不滿 1.5 秒就移開：畫面不動
+  await chip.locator('.pin-go').hover();
+  await page.waitForTimeout(600);
+  await page.locator('#sessTitle').hover();
+  await page.waitForTimeout(1200);
+  expect(await world.evaluate(el => el.style.transform)).toBe(before);
+
+  // 2. 停留超過 1.5 秒：畫布移到節點並標示，選取與右欄不變
+  await chip.locator('.pin-go').hover();
+  await expect(nodeC).toHaveClass(/\bpeek\b/, { timeout: 3000 });
+  expect(await world.evaluate(el => el.style.transform)).not.toBe(before);
+  await expect(nodeA).toHaveClass(/\bsel\b/);
+  await expect(nodeC).not.toHaveClass(/\bsel\b/);
+  await expect(page.locator('#detailBody .msg.user')).toContainText('幫我設計一個待辦清單 app');
+  // 預覽中央就是書籤節點
+  const nb = await nodeC.boundingBox();
+  expect(Math.abs(nb.x + nb.width / 2 - (cv.x + cv.width / 2))).toBeLessThan(40);
+
+  // 3. 移開：還原原本畫面、移除標示，也不影響「回上一個節點」
+  await page.locator('#sessTitle').hover();
+  await expect(nodeC).not.toHaveClass(/\bpeek\b/);
+  await expect.poll(() => world.evaluate(el => el.style.transform)).toBe(before);
+  await expect(page.locator('#navBackBtn')).not.toHaveAttribute('title', /加上拖曳排序/);
+
+  // 4. 預覽中點下去：正式跳轉並切換右欄，畫面不再還原
+  await chip.locator('.pin-go').hover();
+  await expect(nodeC).toHaveClass(/\bpeek\b/, { timeout: 3000 });
+  await chip.locator('.pin-go').click();
+  await expect(nodeC).toHaveClass(/\bsel\b/);
+  await expect(page.locator('#detailBody .msg.user')).toContainText('加上拖曳排序');
+  await page.locator('#sessTitle').hover();
+  await page.waitForTimeout(400);
+  expect(await world.evaluate(el => el.style.transform)).not.toBe(before);
+
+  // 清理
+  await page.locator('#pinList .pin-x').click();
+  await expect(chip).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
