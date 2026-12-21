@@ -59,7 +59,116 @@ function setTreeData(tree) {
   }
   const sb = document.getElementById('searchBtn');
   if (sb) sb.disabled = !tree;
+  if (typeof stateNoteOnTree === 'function') stateNoteOnTree();
 }
+
+// ---------- 狀態檔便條紙（畫布右上角大腦鈕） ----------
+// External state file + context rehydration：專案在 notes/*_build_state.md 記錄進度，
+// SessionStart hook（matcher: compact）在對話壓縮後自動讀回。這裡唯讀顯示目前專案的狀態檔。
+const stateNote = { key: '', data: null, at: 0, seq: 0, open: false, active: 0 };
+const STATE_NOTE_TTL = 20000;
+function stateNoteCtx() {
+  const cwd = (state.tree && state.tree.cwd) || (state.current && state.current.cwd) || '';
+  const wd = (state.tree && state.tree.wslDistro) || (state.current && state.current.wslDistro) || '';
+  return { cwd, wd, key: `${cwd}|${wd}` };
+}
+function stateNoteOnTree() {
+  const wrap = $('stateNoteWrap');
+  if (!wrap) return;
+  const ctx = stateNoteCtx();
+  if (!state.tree || !ctx.cwd) { wrap.classList.add('hidden'); setStateNoteOpen(false); stateNote.key = ''; return; }
+  wrap.classList.remove('hidden');
+  if (ctx.key !== stateNote.key) {
+    stateNote.key = ctx.key; stateNote.data = null; stateNote.active = 0;
+    renderStateNote();
+    loadStateNote();
+  } else if (Date.now() - stateNote.at > STATE_NOTE_TTL) {
+    loadStateNote();
+  }
+}
+async function loadStateNote() {
+  const ctx = stateNoteCtx();
+  const seq = ++stateNote.seq;
+  stateNote.at = Date.now();
+  try {
+    const r = await fetch(`/api/state-file?cwd=${encodeURIComponent(ctx.cwd)}&wslDistro=${encodeURIComponent(ctx.wd)}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    if (seq !== stateNote.seq || ctx.key !== stateNote.key) return;
+    stateNote.data = d;
+  } catch {
+    if (seq !== stateNote.seq) return;
+  }
+  renderStateNote();
+}
+function renderStateNote() {
+  const wrap = $('stateNoteWrap');
+  const d = stateNote.data;
+  const files = (d && d.files) || [];
+  const hook = (d && d.hook) || { configured: false };
+  wrap.classList.toggle('is-empty', !!d && !files.length);
+  wrap.classList.toggle('has-hook', files.length > 0 && hook.configured);
+  wrap.classList.toggle('no-hook', files.length > 0 && !hook.configured);
+  const btn = $('stateNoteBtn');
+  const tip = !d ? '狀態檔：讀取中…'
+    : !files.length ? '狀態檔：此專案沒有 notes/*_build_state.md'
+    : hook.configured ? `狀態檔：${files.length} 份 · 壓縮後自動讀回（SessionStart · ${hook.matcher || '全部'}）`
+    : `狀態檔：${files.length} 份 · 尚未設定壓縮後自動讀回的 hook`;
+  btn.title = tip;
+  btn.setAttribute('aria-label', tip);
+  if (!stateNote.open) return;
+
+  $('stateNoteHook').innerHTML = !d ? ''
+    : hook.configured ? `<span class="ok">●</span> 壓縮後自動讀回 · ${esc(hook.where)}`
+    : files.length ? '<span class="warn">●</span> 未設定自動讀回 hook' : '';
+  if (stateNote.active >= files.length) stateNote.active = 0;
+  $('stateNoteTabs').innerHTML = files.length > 1
+    ? files.map((f, i) => `<button type="button" data-i="${i}" class="${i === stateNote.active ? 'on' : ''}" aria-pressed="${i === stateNote.active}">${esc(f.name.replace(/_build_state\.md$/i, ''))}</button>`).join('')
+    : '';
+  const body = $('stateNoteBody');
+  const foot = $('stateNoteFoot');
+  if (!d) { body.innerHTML = '<p class="state-note-empty">讀取中…</p>'; foot.textContent = ''; return; }
+  if (!files.length) {
+    body.innerHTML = `<p class="state-note-empty">這個專案還沒有狀態檔。<br>在 <code>notes/</code> 底下建立 <code>&lt;主題&gt;_build_state.md</code> 記錄目前進度，並設定 <code>SessionStart</code> hook（matcher <code>compact</code>），對話壓縮後就會自動讀回。</p>`;
+    foot.textContent = d.root ? shortCwd(d.root) : '';
+    return;
+  }
+  const f = files[stateNote.active];
+  body.innerHTML = md(f.content || '') + (f.truncated ? '<p class="state-note-empty">（內容過長，僅顯示前 64 KB）</p>' : '');
+  foot.textContent = `${f.rel} · 更新於 ${fmtTime(new Date(f.mtime).toISOString())}`;
+  foot.title = f.path;
+}
+function setStateNoteOpen(open) {
+  const note = $('stateNote');
+  if (!note) return;
+  stateNote.open = !!open;
+  note.hidden = !open;
+  $('stateNoteBtn').setAttribute('aria-expanded', String(!!open));
+  if (open) {
+    renderStateNote();
+    loadStateNote();
+  }
+}
+$('stateNoteBtn').addEventListener('click', (e) => { e.stopPropagation(); setStateNoteOpen(!stateNote.open); });
+$('stateNoteClose').addEventListener('click', () => { setStateNoteOpen(false); $('stateNoteBtn').focus(); });
+$('stateNoteTabs').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-i]');
+  if (!b) return;
+  stateNote.active = Number(b.dataset.i) || 0;
+  renderStateNote();
+});
+// 便條紙內的捲動／拖曳不要傳到畫布（避免觸發平移與縮放）
+['pointerdown', 'wheel', 'mousedown', 'dblclick'].forEach(t => $('stateNoteWrap').addEventListener(t, (e) => e.stopPropagation(), { passive: true }));
+document.addEventListener('pointerdown', (e) => {
+  if (stateNote.open && !e.target.closest('#stateNoteWrap')) setStateNoteOpen(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !stateNote.open) return;
+  if (e.target.closest && e.target.closest('#termPanel, dialog')) return; // 終端機裡的 Esc 留給 Claude Code
+  const inside = e.target.closest && e.target.closest('#stateNoteWrap');
+  e.stopPropagation(); setStateNoteOpen(false);
+  if (inside) $('stateNoteBtn').focus();
+}, true);
 // 並排比較窗狀態（右欄左側的唯讀節點檢視；邏輯見「並排比較窗」段落）
 const compareState = { id: null, picking: false, seq: 0, sig: '', full: false, stale: false };
 // 節點全文檢索狀態（邏輯見「節點全文檢索」段落）；hits 供 renderTree 為命中節點加上外框

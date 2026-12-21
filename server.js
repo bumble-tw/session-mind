@@ -19,6 +19,8 @@ const skills = require('./lib/skills');
 const projectLinks = require('./lib/project-links');
 const skillDraft = require('./lib/skill-draft');
 const agySkills = require('./lib/agy-skills');
+const stateFile = require('./lib/state-file');
+const adr = require('./lib/adr');
 const wsl = require('./lib/wsl');
 const archify = require('./lib/archify');
 const artifacts = require('./lib/artifacts');
@@ -113,7 +115,7 @@ const ID_RE = /^[A-Za-z0-9._-]+$/;
 // 計算目前後端程式碼的修改時間戳，供 launch.js 偵測背景程序是否已過期並自動重啟
 function codeStamp() {
   let max = 0;
-  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js']) {
+  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js', 'lib/state-file.js']) {
     try { max = Math.max(max, Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs)); } catch { /* ignore */ }
   }
   return max;
@@ -2301,6 +2303,16 @@ const server = http.createServer(async (req, res) => {
         skills: skills.list(ctx.dirs, ctx).map(s => ({ ...s, source: skillDraft.sourceOf(s.name) })),
         agy: agySkills.status(),
       });
+    }
+    if (p === '/api/state-file') {
+      // 狀態檔：<repo>/notes/*_build_state.md ＋ 壓縮後自動讀回的 SessionStart hook 是否已設定
+      if (!isLocalOrigin(req, false)) return json(res, 403, { error: 'forbidden' });
+      const cwd = url.searchParams.get('cwd') || '';
+      const wslDistro = url.searchParams.get('wslDistro') || '';
+      // findRepoRootAsync 會把 WSL 路徑（/mnt/c/… 或 distro 內路徑）轉成 Windows 可讀的路徑
+      let root = '';
+      try { root = cwd ? await adr.findRepoRootAsync(cwd, { wslDistro }) : ''; } catch { /* 路徑無法解析 */ }
+      return json(res, 200, stateFile.status(root));
     }
     if (p === '/api/skills/agy-link') return await handleAction(req, res, 'agy-skill-link');
     if (p === '/api/skills/content') {

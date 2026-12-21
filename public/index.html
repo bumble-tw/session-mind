@@ -179,6 +179,24 @@
         <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
       </button>
     </div>
+    <div id="stateNoteWrap" class="state-note-wrap hidden">
+      <button type="button" id="stateNoteBtn" class="state-note-btn" aria-expanded="false" aria-controls="stateNote" aria-label="狀態檔" title="狀態檔：壓縮後自動讀回（SessionStart · compact）">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"/><path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"/><path d="M17.997 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.464"/><path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.464"/><path d="M6.003 5.125a4 4 0 0 0-2.526 5.77"/></svg>
+        <span class="state-note-dot" aria-hidden="true"></span>
+      </button>
+      <section id="stateNote" class="state-note" role="dialog" aria-modal="false" aria-labelledby="stateNoteTitle" hidden>
+        <div class="state-note-head">
+          <span id="stateNoteTitle" class="state-note-title">狀態檔</span>
+          <span id="stateNoteHook" class="state-note-hook"></span>
+          <button type="button" id="stateNoteClose" class="icon-btn icon-btn-sm" title="收起（Esc）" aria-label="收起狀態檔">
+            <svg class="ico ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+        <div id="stateNoteTabs" class="state-note-tabs" role="group" aria-label="切換狀態檔"></div>
+        <div id="stateNoteBody" class="state-note-body md"></div>
+        <div id="stateNoteFoot" class="state-note-foot"></div>
+      </section>
+    </div>
     <section id="searchPanel" class="search-panel hidden" role="dialog" aria-modal="false" aria-labelledby="searchPanelTitle">
       <div class="search-head">
         <span id="searchPanelTitle" class="search-title">節點全文檢索</span>
