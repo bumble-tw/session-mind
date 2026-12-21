@@ -144,6 +144,28 @@ describe('terminal: 支援 claude / agy / 單純 CLI (shell)', () => {
     }
   });
 
+  it('restart 帶 as 時應把「單純 CLI」分頁改成 claude --resume 並沿用分頁 id（刪節點後保持串接）', async () => {
+    const t = terminal.create({ engine: 'shell', cwd: os.tmpdir(), label: 'CLI 串接測試', cols: 80, rows: 20 });
+    try {
+      const rec = terminal.get(t.id);
+      rec.sessionId = '00000000-0000-4000-8000-000000000000';
+      const res = terminal.restart(t.id, {
+        resume: true, force: true, reason: '已刪除節點，重新載入對話記憶',
+        as: { engine: 'claude', mode: 'resume', cwd: os.tmpdir(), wslDistro: '' },
+      });
+      assert.equal(res.id, t.id);
+      assert.equal(res.engine, 'claude');
+      assert.equal(res.mode, 'resume');
+      assert.equal(res.sessionId, rec.sessionId);
+      const cmd = terminal.spawnCommand({ engine: rec.engine, sessionId: rec.sessionId, resume: true, wslDistro: 'metis-workspace', cwd: '/mnt/c/x' });
+      assert.equal(cmd.file, process.platform === 'win32' ? 'wsl.exe' : cmd.file);
+      assert.ok(cmd.args.includes('--resume') && cmd.args.includes(rec.sessionId));
+    } finally {
+      terminal.close(t.id);
+      await new Promise(r => setTimeout(r, 150));
+    }
+  });
+
   it('setAutoHibernate 與 runAutoHibernateSweep 應依設定控制自動休眠掃描', () => {
     const prev = terminal.getAutoHibernateConfig();
     try {

@@ -1631,7 +1631,19 @@ async function handleAction(req, res, action, key) {
         if (removedSet.has(t.sessionId)) {
           if (terminal.close(t.id)) closedTerms.push(t.id);
         } else if (rewrittenSet.has(t.sessionId) && t.alive) {
-          if (terminal.restart(t.id, { resume: true, force: true, reason: '已刪除節點，重新載入對話記憶' })) {
+          // 「單純 CLI」分頁是在 shell 裡手動跑 claude 才串接到這個 session；只重開 shell 會殺掉 claude 且無法 resume，
+          // 因此改以 claude --resume 直接重啟，並沿用該 session 的工作目錄與 WSL 發行版
+          let as = null;
+          if (t.engine === 'shell') {
+            const st = sts.find(s => s.id === t.sessionId);
+            as = {
+              engine: 'claude',
+              mode: 'resume',
+              cwd: (st && st.launchCwd) || t.cwd,
+              wslDistro: st && st.file ? wsl.detectWslDistroFromPath(st.file) : (t.wslDistro || ''),
+            };
+          }
+          if (terminal.restart(t.id, { resume: true, force: true, reason: '已刪除節點，重新載入對話記憶', as })) {
             restartedTerms.push(t.id);
           }
         }
