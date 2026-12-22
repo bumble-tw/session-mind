@@ -582,9 +582,11 @@ async function skillBranchContext(key, body) {
   const inBranch = new Set(branchIds);
   // 樣本檔名在 draft 與 create 兩次呼叫間必須一致：依同樣順序對全部產出物命名
   const used = new Set();
-  const arts = [...a.turns.values()]
+  // 同一檔案可能在多個回合出現，只列最新一筆；使用者點的若是較舊的卡片，改勾選同檔案的最新一筆
+  const preselectKey = preselect ? archify.normalizePathKey(a.turns.get(preselect).filePath) : '';
+  const arts = artifacts.latestPerFile([...a.turns.values()]
     .filter(t => t && t.kind === 'artifact' && inBranch.has(t.parent) && t.filePath && t.exists !== false)
-    .sort((x, y) => String(x.ts || '').localeCompare(String(y.ts || '')))
+    .sort((x, y) => String(x.ts || '').localeCompare(String(y.ts || ''))))
     .map(t => ({
       id: t.id,
       title: t.title || '',
@@ -592,7 +594,7 @@ async function skillBranchContext(key, body) {
       type: t.artifactType === 'html' ? 'html' : 'md',
       filePath: t.filePath,
       as: skillDraft.sampleFileName(t.filePath, used),
-      checked: preselect ? t.id === preselect : true,
+      checked: preselect ? archify.normalizePathKey(t.filePath) === preselectKey : true,
     }));
   const latestSt = (a && a.latest) || (sts && sts[0]) || null;
   const cwd = (latestSt && latestSt.launchCwd) || '';

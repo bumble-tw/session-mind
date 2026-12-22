@@ -1,9 +1,10 @@
 'use strict';
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { pathToFileURL } = require('url');
 const artifacts = require('../lib/artifacts');
 const archify = require('../lib/archify');
 const { SessionState, assemble, turnDetail } = require('../lib/parse');
@@ -201,5 +202,127 @@ describe('artifacts: 收納匣判斷（Agent 最終輸出是否提到檔案）',
     assert.equal(artifacts.isPathMentioned('C:\\repo\\drafts\\client-mail.html', fin), true);
     assert.equal(artifacts.isPathMentioned('/repo/scratch.md', fin), false);
     assert.equal(artifacts.isPathMentioned('/repo/notes/plan.md', fin), false);
+  });
+});
+
+describe('artifacts: 從最終回覆貼出的絕對路徑產生節點', () => {
+  let tmp;
+  let proj;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smind-art-reply-'));
+    proj = path.join(tmp, 'proj');
+    fs.mkdirSync(path.join(proj, 'docs'), { recursive: true });
+    archify.clearArchifyCache();
+    artifacts.clearArtifactsCache();
+  });
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const put = (rel, body = '<title>報表</title><p>內容</p>') => {
+    const f = path.join(proj, rel);
+    fs.writeFileSync(f, body);
+    return f;
+  };
+  // 每回合：{ id, parent（上一回合 id）, tools: [{ name, input }], reply }
+  const build = (specs) => {
+    const file = path.join(tmp, 's.jsonl');
+    const base = { sessionId: 's', cwd: proj };
+    const lines = [];
+    specs.forEach((x, i) => {
+      const ts = (s) => `2026-12-22T0${i}:00:0${s}Z`;
+      lines.push({ ...base, type: 'user', uuid: x.id, parentUuid: x.parent ? `${x.parent}-a` : null, timestamp: ts(0), message: { role: 'user', content: `提問 ${x.id}` } });
+      let last = x.id;
+      (x.tools || []).forEach((tool, k) => {
+        lines.push({ ...base, type: 'assistant', uuid: `${x.id}-t${k}`, parentUuid: last, timestamp: ts(1), message: { id: `${x.id}-mt${k}`, content: [{ type: 'tool_use', id: `${x.id}-u${k}`, ...tool }] } });
+        lines.push({ ...base, type: 'user', uuid: `${x.id}-r${k}`, parentUuid: `${x.id}-t${k}`, timestamp: ts(2), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `${x.id}-u${k}`, content: 'ok' }] } });
+        last = `${x.id}-r${k}`;
+      });
+      lines.push({ ...base, type: 'assistant', uuid: `${x.id}-a`, parentUuid: last, timestamp: ts(3), message: { id: `${x.id}-m`, content: [{ type: 'text', text: x.reply }] } });
+    });
+    fs.writeFileSync(file, lines.map(l => JSON.stringify(l)).join('\n') + '\n');
+    const s = new SessionState(file);
+    s.update();
+    const a = assemble([s]);
+    return { a, cards: a.out.filter(n => n.kind === 'artifact') };
+  };
+
+  it('只貼 file:/// 連結、沒有用工具的回合也有節點（含編碼過的中文與空白檔名）', () => {
+    const f = put('docs/週報 最終.html');
+    const { cards } = build([{ id: 'u1', reply: `連結：${pathToFileURL(f).href}` }]);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].parent, 'u1');
+    assert.equal(cards[0].stashed, false);
+    assert.equal(cards[0].text, '報表');
+  });
+
+  it('python 寫檔後於回覆附絕對路徑應有節點', () => {
+    const f = put('docs/out.html');
+    const { cards } = build([{ id: 'u1', tools: [{ name: 'Bash', input: { command: "python - <<'E'\nopen(p,'w')\nE" } }], reply: `已寫入 ${f}。` }]);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].stashed, false);
+  });
+
+  it('相對路徑、不存在的檔案與雜訊檔不產生節點', () => {
+    put('docs/x.md', '# x');
+    const readme = put('README.md', '# r');
+    const { cards } = build([{ id: 'u1', reply: `見 docs/x.md、${path.join(proj, 'docs', 'missing.md')}、${readme}` }]);
+    assert.equal(cards.length, 0);
+  });
+
+  it('同回合用 Write 寫檔又在回覆提到只產生一張', () => {
+    const f = put('docs/mail.html');
+    const { cards } = build([{ id: 'u1', tools: [{ name: 'Write', input: { file_path: f } }], reply: `完成：\`${f}\`` }]);
+    assert.equal(cards.length, 1);
+  });
+
+  it('Archify 圖出現在回覆時不重複掛成 artifact', () => {
+    const f = put('docs/arch.html', '<html><head><meta name="archify:type" content="architecture"><title>A</title></head><body><svg class="diagram-svg" viewBox="0 0 9 9"></svg></body></html>');
+    assert.equal(build([{ id: 'u1', reply: `圖在 ${f}` }]).cards.length, 0);
+  });
+
+  it('跨回合重複時只有同一路徑上最新的顯示，另一條分支的卡片不受影響', () => {
+    const f = put('docs/r.html');
+    const reply = `檔案：${f}`;
+    const { a, cards } = build([
+      { id: 'u1', reply },
+      { id: 'u2', parent: 'u1', reply },
+      { id: 'u3', parent: 'u2', reply },
+      { id: 'v2', parent: 'u1', reply },
+    ]);
+    const stashed = Object.fromEntries(cards.map(n => [n.parent, n.stashed]));
+    assert.deepEqual(stashed, { u1: true, u2: true, u3: false, v2: false });
+    for (const n of cards) assert.equal(a.turns.get(n.id).stashed, n.stashed);
+  });
+
+  it('較新的卡片本身是收起的，不會連帶收起較舊的', () => {
+    const f = put('docs/r.html');
+    const { cards } = build([
+      { id: 'u1', reply: `檔案：${f}` },
+      { id: 'u2', parent: 'u1', tools: [{ name: 'Edit', input: { file_path: f } }], reply: '改好了' },
+    ]);
+    assert.deepEqual(cards.map(n => [n.parent, n.stashed]), [['u1', false], ['u2', true]]);
+  });
+
+  it('agy 對話只貼連結也有節點', () => {
+    const f = put('docs/agy.html');
+    const file = path.join(tmp, 'transcript.jsonl');
+    fs.writeFileSync(file, [
+      { type: 'USER_INPUT', step_index: 1, created_at: '2026-12-22T00:00:00Z', content: '<USER_REQUEST>再貼一次</USER_REQUEST>' },
+      { type: 'PLANNER_RESPONSE', step_index: 2, created_at: '2026-12-22T00:00:01Z', content: `在 ${pathToFileURL(f).href}` },
+    ].map(l => JSON.stringify(l)).join('\n') + '\n');
+    const st = new AgySessionState('c', file);
+    st.update();
+    const cards = assembleAgy(st).out.filter(n => n.kind === 'artifact');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].stashed, false);
+  });
+
+  it('extractReplyArtifactPaths 只收絕對路徑，排除網址、網路路徑與 ~/', () => {
+    const text = '[a](C:/a/c d.html) `/mnt/c/e.md`，檔案：/tmp/f.md。D:\\r.md:12 docs/x.md ./y/z.md ~/h.md 筆記/k.md https://a.com/w.html //host/s.md file:////host/z.md C:/a/q.md.bak';
+    assert.deepEqual(artifacts.extractReplyArtifactPaths(text), ['C:/a/c d.html', '/mnt/c/e.md', '/tmp/f.md', 'D:\\r.md']);
+  });
+
+  it('latestPerFile 同一檔案只留最後一筆', () => {
+    const list = [{ id: 1, filePath: '/a/x.md' }, { id: 2, filePath: '/a/y.md' }, { id: 3, filePath: '/a/x.md' }];
+    assert.deepEqual(artifacts.latestPerFile(list).map(x => x.id), [2, 3]);
   });
 });
