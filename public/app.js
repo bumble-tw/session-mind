@@ -6,9 +6,12 @@ const NODE_W = 228;
 const ROOT_W = 204;
 const TREE_COL_GAP = 256;
 const TREE_ROW_GAP = 28;
+const TREE_SIDE_GAP = 64; // 樹狀模式：父節點右緣到第一張側邊卡片的距離（中間放收納鈕）
+const TREE_SIDE_PAD = 24; // 樹狀模式：側邊卡片彼此、與同列其他節點的最小間距
 const MM_H_GAP = 56;
 const MM_V_GAP = 14;
 const MM_BRANCH_GAP = 10;
+const MM_SIDE_DROP = 18; // 心智圖：只有支線卡片時，卡片整組放到父節點下方的間距（右側主軸位置保留給對話）
 const MM_FORK_DROP = 32;
 const BRANCH_PALETTE_LEN = 6;
 const NARROW_MQ = window.matchMedia('(max-width: 1100px)');
@@ -38,6 +41,7 @@ const state = {
   layout: 'mindmap', // 'mindmap'（橫向心智圖） | 'tree'（直向樹狀）
   collapsed: new Set(), // 摺疊子樹的節點 id
   minCards: new Set(), // 縮小為精簡膠囊的支線卡片節點 id（summary / artifact / diagram）
+  sideMode: new Map(), // 父節點 id -> 'open' | 'closed'：側邊收納匣中支線卡片的展開／收起（未設定＝預設）
   lastNodes: [],
   renamingKey: null, // 正在左側行內改名的對話群組 key
   pendingNew: null, // 剛開新對話、尚未送出第一則提問前的霧面等待狀態 { termId, engine, cwd }
@@ -356,6 +360,53 @@ function toggleCardMinimized(id) {
   saveMinCards();
   state.lastTreeVisualSig = '';
   renderTree();
+}
+// ---------- 側邊收納匣：父節點的支線卡片（md / html / diff / 圖表 / 摘要）可整組收進節點側邊 ----------
+// 每個父節點的模式：未設定＝預設（Agent 最終輸出沒提到的檔案收起、其餘顯示）；'open'＝全部展開；'closed'＝全部收起
+const SIDE_MODE_KEY = 'smind.sideMode.v1';
+const LEGACY_OPEN_STASH_KEY = 'smind.openStash.v1';
+function loadSideMode() {
+  const m = new Map();
+  try {
+    const raw = JSON.parse(store.get(SIDE_MODE_KEY, '{}'));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw)) if (k && (v === 'open' || v === 'closed')) m.set(k, v);
+    }
+    if (!m.size) {
+      const legacy = JSON.parse(store.get(LEGACY_OPEN_STASH_KEY, '[]'));
+      if (Array.isArray(legacy)) for (const k of legacy) if (typeof k === 'string' && k) m.set(k, 'open');
+    }
+  } catch { /* ignore */ }
+  return m;
+}
+function saveSideMode() {
+  store.set(SIDE_MODE_KEY, JSON.stringify(Object.fromEntries([...state.sideMode].slice(-300))));
+}
+function isSideCardHidden(t) {
+  const mode = state.sideMode.get(t.parent);
+  if (mode === 'closed') return true;
+  if (mode === 'open') return false;
+  return !!t.stashed;
+}
+function setSideMode(parentId, mode) {
+  if (!parentId || state.sideMode.get(parentId) === mode) return;
+  state.sideMode.delete(parentId); // 重新插入，讓最近操作的排在後面（超過上限時先丟最舊的）
+  state.sideMode.set(parentId, mode);
+  saveSideMode();
+  state.lastTreeVisualSig = '';
+  renderTree();
+}
+// 點收納鈕：還有收起的卡片 → 全部展開；全部都在畫布上 → 全部收起
+function toggleStash(parentId) {
+  if (!parentId || !state.tree) return;
+  const kids = state.tree.turns.filter(t => t.parent === parentId && isSideCardKind(t.kind));
+  if (!kids.length) return;
+  setSideMode(parentId, kids.some(isSideCardHidden) ? 'open' : 'closed');
+}
+// 跳到被收起的卡片（搜尋、chip、書籤等）時，自動展開其父節點的收納匣
+function revealStashed(id) {
+  const t = id && state.turnById && state.turnById.get(id);
+  if (t && t.parent && isSideCardKind(t.kind) && isSideCardHidden(t)) setSideMode(t.parent, 'open');
 }
 function syncMinCardsToolbarBtn() {
   const btn = $('toggleMinCardsBtn');
@@ -1402,9 +1453,18 @@ function layoutMindmap(root, nodes) {
       sum += ch;
       if (i > 0) sum += MM_V_GAP + (n.visChildren.length > 1 ? MM_BRANCH_GAP : 0);
     }
+    // 只有支線卡片（md / html / diff…）時，把它們整組下移到父節點下方，父節點右側主軸位置留給下一個對話節點
+    if (onlySideCards(n)) {
+      n.subH = n.h + MM_SIDE_DROP + sum;
+      return n.subH;
+    }
     const singleBranchDrop = (n.visChildren.length === 1 && n.visChildren[0].isBranchStart) ? MM_FORK_DROP : 0;
     n.subH = Math.max(n.h, sum + singleBranchDrop);
     return n.subH;
+  }
+
+  function onlySideCards(n) {
+    return n.kind !== 'root' && n.visChildren.length > 0 && n.visChildren.every(c => isSideCardKind(c.kind));
   }
 
   function place(n, topY) {
@@ -1418,6 +1478,15 @@ function layoutMindmap(root, nodes) {
       const c = n.visChildren[0];
       n.y = Math.round(topY);
       place(c, topY + MM_FORK_DROP);
+      return;
+    }
+    if (onlySideCards(n)) {
+      n.y = Math.round(topY);
+      let sy = topY + n.h + MM_SIDE_DROP;
+      for (const c of n.visChildren) {
+        place(c, sy);
+        sy += c.subH + MM_V_GAP + MM_BRANCH_GAP;
+      }
       return;
     }
     const childrenSpan = n.visChildren.reduce((s, c, i) => s + c.subH + (i > 0 ? MM_V_GAP + (n.visChildren.length > 1 ? MM_BRANCH_GAP : 0) : 0), 0);
@@ -1440,32 +1509,70 @@ function layoutMindmap(root, nodes) {
 // 直向樹狀排版（Git 分線式，動態依據實際節點高度避免重疊）
 function layoutTree(root, nodes) {
   if (!root) return;
+  // 樹狀模式：節點下方留給對話主軸與分支；md / html / diff 等支線卡片放在父節點「同一列的右側」
   let nextCol = 1;
+  const sideCards = []; // [parent, card]
+  const mainNodes = [];
   const stack = [[root, 0, 0]];
   while (stack.length) {
     const [n, col, row] = stack.pop();
     n.col = col === null ? nextCol++ : col;
     n.row = row;
-    for (let i = n.visChildren.length - 1; i >= 0; i--) {
-      const child = n.visChildren[i];
+    n.treeSide = false;
+    mainNodes.push(n);
+    const mainChildren = [];
+    for (const child of n.visChildren) {
+      if (isSideCardKind(child.kind)) {
+        child.row = row;
+        child.treeSide = true;
+        sideCards.push([n, child]);
+      } else {
+        mainChildren.push(child);
+      }
+    }
+    for (let i = mainChildren.length - 1; i >= 0; i--) {
+      const child = mainChildren[i];
       stack.push([child, (i === 0 && !child.isBranchStart) ? n.col : null, row + 1]);
     }
   }
-  const cols = [...new Set(nodes.map(n => n.col))].sort((a, b) => a - b);
+  const cols = [...new Set(mainNodes.map(n => n.col))].sort((a, b) => a - b);
   const colIdx = new Map(cols.map((c, i) => [c, i]));
   const rowMaxH = new Map();
-  for (const n of nodes) rowMaxH.set(n.row, Math.max(rowMaxH.get(n.row) || 0, n.h));
+  for (const n of mainNodes) rowMaxH.set(n.row, Math.max(rowMaxH.get(n.row) || 0, n.h));
+  for (const [, c] of sideCards) rowMaxH.set(c.row, Math.max(rowMaxH.get(c.row) || 0, c.h));
   const rowY = new Map();
   let curY = 0;
-  const maxRow = nodes.reduce((m, n) => Math.max(m, n.row), 0);
+  const maxRow = mainNodes.reduce((m, n) => Math.max(m, n.row), 0);
   for (let r = 0; r <= maxRow; r++) {
     rowY.set(r, curY);
     curY += (rowMaxH.get(r) || 84) + TREE_ROW_GAP;
   }
-  for (const n of nodes) {
+  // 每列已佔用的水平區間，避免側邊卡片蓋到同列的分支節點或其他卡片
+  const occupied = new Map();
+  const occupy = (row, x1, x2) => {
+    if (!occupied.has(row)) occupied.set(row, []);
+    occupied.get(row).push([x1, x2]);
+  };
+  for (const n of mainNodes) {
     const baseLeft = colIdx.get(n.col) * TREE_COL_GAP;
     n.x = baseLeft + Math.round((NODE_W - n.w) / 2);
     n.y = rowY.get(n.row) || 0;
+    occupy(n.row, n.x, n.x + n.w);
+  }
+  const nextX = new Map(); // parent id -> 下一張側邊卡片的起始 x
+  for (const [p, c] of sideCards) {
+    let x = nextX.has(p.id) ? nextX.get(p.id) : p.x + p.w + TREE_SIDE_GAP;
+    const spans = occupied.get(c.row) || [];
+    for (let moved = true; moved;) {
+      moved = false;
+      for (const [a, b] of spans) {
+        if (x < b + TREE_SIDE_PAD && x + c.w > a - TREE_SIDE_PAD) { x = b + TREE_SIDE_PAD; moved = true; }
+      }
+    }
+    c.x = Math.round(x);
+    c.y = p.y;
+    occupy(c.row, c.x, c.x + c.w);
+    nextX.set(p.id, c.x + c.w + TREE_SIDE_PAD);
   }
 }
 
@@ -1754,7 +1861,7 @@ function computeTreeVisualSig(tree, onlyActive, isMM) {
   const termActiveBusy = (termActiveId && state.activeTerm && state.activeTerm.busy) ? 1 : 0;
   const ghosts = getGhostTurnsForTree(tree);
   const ghostSig = ghosts.map(g => `${g.id}:${g.parent}:${g.ghostMode}:${g.ghostActive ? 1 : 0}:${g.ghostBusy ? 1 : 0}`).join(';');
-  const head = `${state.layout}|${onlyActive ? 1 : 0}|${state.tagFilter}|${tree.canBranch !== false ? 1 : 0}|${collapsedStr}|${isMM ? 1 : 0}|${theme}|${termActiveId}:${termActiveBusy}|${ghostSig}`;
+  const head = `${[...state.sideMode].map(([k, v]) => k + v[0]).join(',')}|${state.layout}|${onlyActive ? 1 : 0}|${state.tagFilter}|${tree.canBranch !== false ? 1 : 0}|${collapsedStr}|${isMM ? 1 : 0}|${theme}|${termActiveId}:${termActiveBusy}|${ghostSig}`;
   const parts = [head];
   for (const t of tree.turns) {
     if (onlyActive && !t.active) continue;
@@ -1775,7 +1882,7 @@ function computeTreeVisualSig(tree, onlyActive, isMM) {
       ? `${t.diffOk ? 1 : 0}:${t.refLabel || ''}:${t.changedCount || 0}:${t.totalAdditions || 0}:${t.totalDeletions || 0}:${(t.paths || []).length}`
       : '';
     const loadBadges = loadMap.get(t.id) ? loadMap.get(t.id).join(',') : '';
-    parts.push(`${t.id}\x1f${t.parent || ''}\x1f${t.kind}\x1f${t.active ? 1 : 0}\x1f${t.current ? 1 : 0}\x1f${t.forkedBranch ? 1 : 0}\x1f${t.errors ? 1 : 0}\x1f${t.interrupted ? 1 : 0}\x1f${t.tools || 0}\x1f${t.leaves.length}\x1f${isRunning}\x1f${t.subagentStatus || ''}\x1f${t.subagentType || ''}\x1f${isMin}\x1f${diagPart}\x1f${artPart}\x1f${sumPart}\x1f${diffPart}\x1f${loadBadges}\x1f${annTitle}\x1f${annTags}\x1f${t.ann && t.ann.pinned ? 1 : 0}\x1f${t.ann && t.ann.concl ? 'c' + (t.ann.concl.links || []).join(',') : ''}\x1f${t.text}`);
+    parts.push(`${t.id}\x1f${t.parent || ''}\x1f${t.kind}${t.stashed ? '~' : ''}\x1f${t.active ? 1 : 0}\x1f${t.current ? 1 : 0}\x1f${t.forkedBranch ? 1 : 0}\x1f${t.errors ? 1 : 0}\x1f${t.interrupted ? 1 : 0}\x1f${t.tools || 0}\x1f${t.leaves.length}\x1f${isRunning}\x1f${t.subagentStatus || ''}\x1f${t.subagentType || ''}\x1f${isMin}\x1f${diagPart}\x1f${artPart}\x1f${sumPart}\x1f${diffPart}\x1f${loadBadges}\x1f${annTitle}\x1f${annTags}\x1f${t.ann && t.ann.pinned ? 1 : 0}\x1f${t.ann && t.ann.concl ? 'c' + (t.ann.concl.links || []).join(',') : ''}\x1f${t.text}`);
   }
   return parts.join('\x1e');
 }
@@ -2233,7 +2340,18 @@ function renderTree() {
   }
   state.lastTreeVisualSig = visualSig;
 
-  const baseTurns = onlyActive ? tree.turns.filter(t => t.active) : tree.turns;
+  const activeTurns = onlyActive ? tree.turns.filter(t => t.active) : tree.turns;
+  // 收納匣：每個父節點的支線卡片都可收進側邊；預設只收 Agent 最終輸出沒提到的 md / html / diff
+  const stashByParent = new Map(); // parentId -> { all: [], hidden: number }
+  const hiddenIds = new Set();
+  for (const t of activeTurns) {
+    if (!t.parent || !isSideCardKind(t.kind)) continue;
+    let g = stashByParent.get(t.parent);
+    if (!g) { g = { all: [], hidden: 0 }; stashByParent.set(t.parent, g); }
+    g.all.push(t);
+    if (isSideCardHidden(t)) { g.hidden++; hiddenIds.add(t.id); }
+  }
+  const baseTurns = hiddenIds.size ? activeTurns.filter(t => !hiddenIds.has(t.id)) : activeTurns;
   const ghostTurns = getGhostTurnsForTree(tree);
   const turns = ghostTurns.length ? baseTurns.concat(ghostTurns) : baseTurns;
   const { root, nodes, byId } = buildHierarchy(turns);
@@ -2338,7 +2456,9 @@ function renderTree() {
     const knRefSig = (ann && ((ann.cards && ann.cards.length) || (ann.adrs && ann.adrs.length)))
       ? `c:${(ann.cards || []).join(',')}|a:${(ann.adrs || []).join(',')}`
       : '';
-    const innerSig = `${n.kind}\x1f${ghostInnerSig}\x1f${isMin ? 1 : 0}\x1f${canPin ? (isPinned ? 'P' : 'p') : ''}\x1f${canConcl ? (inConcl ? 'C' : 'c') : ''}\x1f${ann && ann.title ? ann.title : ''}\x1f${n.text}\x1f${n.branches}\x1f${branchMetaSig}\x1f${termBadgeSig}\x1f${isLeaf ? 1 : 0}\x1f${canBranch ? 1 : 0}\x1f${canDelete ? 1 : 0}\x1f${hasCollapse ? 1 : 0}\x1f${n.isCollapsed ? n.descCount : -1}\x1f${isSub ? `${n.subagentType || ''}:${isRunning ? 1 : 0}:${n.subagentStatus || ''}:${n.tools || 0}` : ''}\x1f${diagSig}\x1f${artSig}\x1f${sumSig}\x1f${expSig}\x1f${diffSig}\x1f${loadBadgeSig}\x1f${knRefSig}\x1f${coldCueSig}`;
+    const stashGroup = stashByParent.get(n.id) || null;
+    const stashSig = stashGroup ? `${stashGroup.hidden}/${stashGroup.all.map(x => `${x.kind}:${x.artifactType || ''}`).join(',')}` : '';
+    const innerSig = `${stashSig}\x1f${n.kind}\x1f${ghostInnerSig}\x1f${isMin ? 1 : 0}\x1f${canPin ? (isPinned ? 'P' : 'p') : ''}\x1f${canConcl ? (inConcl ? 'C' : 'c') : ''}\x1f${ann && ann.title ? ann.title : ''}\x1f${n.text}\x1f${n.branches}\x1f${branchMetaSig}\x1f${termBadgeSig}\x1f${isLeaf ? 1 : 0}\x1f${canBranch ? 1 : 0}\x1f${canDelete ? 1 : 0}\x1f${hasCollapse ? 1 : 0}\x1f${n.isCollapsed ? n.descCount : -1}\x1f${isSub ? `${n.subagentType || ''}:${isRunning ? 1 : 0}:${n.subagentStatus || ''}:${n.tools || 0}` : ''}\x1f${diagSig}\x1f${artSig}\x1f${sumSig}\x1f${expSig}\x1f${diffSig}\x1f${loadBadgeSig}\x1f${knRefSig}\x1f${coldCueSig}`;
 
     const tipParts = [ann && ann.title ? `${ann.title} — ${n.text.slice(0, 120)}` : n.text.slice(0, 160)];
     if (isSub) tipParts.push(`子代理：${n.subagentType || 'Subagent'}${isRunning ? '（執行中）' : ''}`);
@@ -2535,6 +2655,24 @@ function renderTree() {
       const collapseBtn = hasCollapse
         ? `<button type="button" class="collapse-btn ${n.isCollapsed ? 'is-folded' : ''}" data-toggle-collapse="${esc(n.id)}" aria-label="${n.isCollapsed ? `展開 ${n.descCount} 個子節點` : '摺疊子樹'}" title="${n.isCollapsed ? `展開隱藏的 ${n.descCount} 個節點` : '摺疊這個分支的子樹'}">${n.isCollapsed ? `+${n.descCount}` : ico('minus', 'ico-xs')}</button>`
         : '';
+      const stashBtn = (() => {
+        if (!stashGroup) return '';
+        const label = (x) => x.kind === 'diff' ? 'Diff'
+          : x.kind === 'diagram' ? '圖表'
+            : x.kind === 'summary' ? '摘要'
+              : x.kind === 'explore' ? '探索'
+                : (x.artifactType === 'html' ? 'HTML' : 'MD');
+        const counts = new Map();
+        for (const x of stashGroup.all) counts.set(label(x), (counts.get(label(x)) || 0) + 1);
+        const desc = [...counts].map(([k, v]) => `${v} 個 ${k}`).join('、');
+        const total = stashGroup.all.length;
+        const hidden = stashGroup.hidden;
+        const allShown = hidden === 0;
+        const tip = allShown
+          ? `收起這個節點的 ${total} 張側卡片（${desc}）到側邊`
+          : `側邊收著 ${hidden} 張卡片（共 ${desc}）：點擊全部展開到畫布`;
+        return `<button type="button" class="node-stash-btn${allShown ? ' is-open' : ''}" data-stash-toggle="${esc(n.id)}" aria-expanded="${allShown ? 'true' : 'false'}" aria-label="${esc(tip)}" title="${esc(tip)}">${ico('archive', 'ico-xs')}<span>${allShown ? total : hidden}</span>${ico(allShown ? 'chevron-up' : 'chevron-down', 'ico-xs')}</button>`;
+      })();
       const titleHtml = ann && ann.title
         ? `<div class="q">${ico('tag', 'ico-xs tag-mark')}<span class="nt">${esc(ann.title)}</span></div>`
         : `<div class="q">${esc(n.text)}</div>`;
@@ -2739,7 +2877,7 @@ function renderTree() {
           ${branchStartPill}
           ${branchPill}
         </div>
-        ${compactForkPill}${coldCachePill}${subMetaHtml}${cardBodyHtml}${acts}${collapseBtn}${linkPort}`;
+        ${compactForkPill}${coldCachePill}${subMetaHtml}${cardBodyHtml}${acts}${collapseBtn}${stashBtn}${linkPort}`;
       rec.innerSig = innerSig;
       rec.w = 0;
       rec.h = 0;
@@ -2831,6 +2969,16 @@ function renderTree() {
       px2 = n.x;
       py2 = n.y + n.h / 2;
       const dx = Math.max(28, (px2 - px1) * 0.52);
+      d = Math.abs(py1 - py2) < 1
+        ? `M${px1},${py1} L${px2},${py2}`
+        : `M${px1},${py1} C${px1 + dx},${py1} ${px2 - dx},${py2} ${px2},${py2}`;
+    } else if (n.treeSide) {
+      // 樹狀模式的側邊卡片：從父節點右緣水平連出
+      px1 = p.x + p.w;
+      py1 = p.y + p.h / 2;
+      px2 = n.x;
+      py2 = n.y + Math.min(n.h, p.h) / 2;
+      const dx = Math.max(20, (px2 - px1) * 0.5);
       d = Math.abs(py1 - py2) < 1
         ? `M${px1},${py1} L${px2},${py2}`
         : `M${px1},${py1} C${px1 + dx},${py1} ${px2 - dx},${py2} ${px2},${py2}`;
@@ -3042,7 +3190,29 @@ function pulseTermActiveNode(turnId) {
 }
 
 // ---------- 在內嵌終端機開啟／分岔 ----------
-async function openTerminalAt({ from, branch = false, auto = false, ack = [] } = {}) {
+// 開新分支前先問一句分支目的（可留空），後端會隨分支說明一起交給 Agent
+function askBranchPurpose(from) {
+  const dlg = $('branchDialog');
+  if (!dlg || typeof dlg.showModal !== 'function') return Promise.resolve('');
+  if (dlg.open) return Promise.resolve(null);
+  $('branchDialogFrom').textContent = turnDisplayTitle(from, '這個節點');
+  const input = $('branchPurpose');
+  input.value = '';
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' ? input.value.trim() : null), { once: true });
+    dlg.returnValue = '';
+    dlg.showModal();
+    input.focus();
+  });
+}
+
+async function startBranch(from) {
+  if (!state.current) { toast('請先選擇左側對話，或按「新對話」'); return; }
+  const purpose = await askBranchPurpose(from);
+  if (purpose !== null) openTerminalAt({ from, branch: true, purpose });
+}
+
+async function openTerminalAt({ from, branch = false, auto = false, ack = [], purpose = '' } = {}) {
   if (!state.current) { if (!auto) toast('請先選擇左側對話，或按「新對話」'); return; }
   const groupKey = state.current.key;
   const { cols, rows } = window.TermPanel.estimateSize();
@@ -3077,6 +3247,7 @@ async function openTerminalAt({ from, branch = false, auto = false, ack = [] } =
     const d = await post(groupUrl('open'), {
       from,
       branch,
+      purpose,
       auto,
       cols,
       rows,
@@ -3099,8 +3270,8 @@ async function openTerminalAt({ from, branch = false, auto = false, ack = [] } =
         triggerSummary(info.altTurnId || from);
         return;
       }
-      if (choice === 'alt' && info.compactId) return openTerminalAt({ from: info.compactId, branch: true, ack: [...ack, info.type] });
-      if (choice === 'ok') return openTerminalAt({ from, branch, auto, ack: [...ack, info.type] });
+      if (choice === 'alt' && info.compactId) return openTerminalAt({ from: info.compactId, branch: true, ack: [...ack, info.type], purpose });
+      if (choice === 'ok') return openTerminalAt({ from, branch, auto, ack: [...ack, info.type], purpose });
       return;
     }
     if (d.skipped) {
@@ -3405,6 +3576,8 @@ async function triggerSummary(turnId, { customPrompt = '', scope = 'branch' } = 
   // 確保父節點未摺疊，且新摘要卡預設展開呈現
   if (state.collapsed.delete(turnId)) { state.lastTreeVisualSig = ''; }
   if (state.minCards.delete(sumId)) { saveMinCards(); state.lastTreeVisualSig = ''; }
+  // 父節點的側卡片若被整組收起，回到預設，讓新摘要卡出現在畫布上
+  if (state.sideMode.get(turnId) === 'closed') { state.sideMode.delete(turnId); saveSideMode(); state.lastTreeVisualSig = ''; }
   const segCount = scope === 'branch' ? countBranchSegmentTurns(turnId) : 1;
   const srcName = state.current.source === 'agy' ? 'agy' : 'Claude';
   toast(segCount > 1
@@ -3510,6 +3683,12 @@ async function copyArtifactContent(id, copyMode = 'default') {
 
 $('nodes').addEventListener('click', (e) => {
   if (dragMoved) return;
+  const stashBtnEl = e.target.closest('[data-stash-toggle]');
+  if (stashBtnEl) {
+    e.stopPropagation();
+    toggleStash(stashBtnEl.dataset.stashToggle);
+    return;
+  }
   const collapseBtn = e.target.closest('[data-toggle-collapse]');
   if (collapseBtn) {
     e.stopPropagation();
@@ -3586,7 +3765,7 @@ $('nodes').addEventListener('click', (e) => {
     return;
   }
   if (act && act.dataset.act === 'resume') { openTerminalAt({ from: id, branch: false }); return; }
-  if (act && act.dataset.act === 'branch') { openTerminalAt({ from: id, branch: true }); return; }
+  if (act && act.dataset.act === 'branch') { startBranch(id); return; }
   if (act && act.dataset.act === 'delete-turn') {
     e.stopPropagation();
     openDeleteTurnDialog(id);
@@ -3672,8 +3851,9 @@ $('nodes').addEventListener('error', (e) => {
   img.replaceWith(fallback);
 }, true);
 
+$('branchDialogCancel').addEventListener('click', () => $('branchDialog').close(''));
 $('detailBranchBtn').addEventListener('click', () => {
-  if (state.selected && state.selected !== 'root') openTerminalAt({ from: state.selected, branch: true });
+  if (state.selected && state.selected !== 'root') startBranch(state.selected);
 });
 $('detailPinBtn').addEventListener('click', () => {
   if (state.selected && state.selected !== 'root') toggleNodePin(state.selected);
@@ -4009,6 +4189,7 @@ async function selectTurn(id, { ensure = true, keepEdgeJump = false } = {}) {
   }
   $('annot').classList.remove('hidden');
   const prevSelected = state.selected;
+  revealStashed(id);
   const el = highlightNode(id);
   // 右欄改看比較窗中的節點時，兩邊對調（比較窗改顯示原本右欄的節點）
   if (compareState.id && compareState.id === id) {
@@ -7257,6 +7438,7 @@ if (elEdges) {
   applyView();
   state.collapsedSections = loadCollapsedSections();
   state.minCards = loadMinCards();
+  state.sideMode = loadSideMode();
   state.projFilter = store.get('ct.projFilter', '');
   setGroupMode(store.get('ct.groupMode', 'time'));
   setSideCompact(store.get('ct.sideCompact', '0') === '1');

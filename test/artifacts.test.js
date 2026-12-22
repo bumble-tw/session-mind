@@ -179,3 +179,27 @@ describe('artifacts: MD / HTML 偵測、雜訊過濾與內容萃取', () => {
     }
   });
 });
+
+describe('artifacts: 收納匣判斷（Agent 最終輸出是否提到檔案）', () => {
+  const items = [
+    { blocks: [
+      { t: 'text', text: '我先讀 notes/plan.md 看一下' },
+      { t: 'tool', name: 'Read', id: 'a' },
+      { t: 'text', text: '中途：寫一份 scratch.md' },
+      { t: 'tool', name: 'Write', id: 'b' },
+    ] },
+    { blocks: [{ t: 'text', text: '完成，信件草稿在 drafts/Client-Mail.html' }] },
+  ];
+
+  it('finalReplyText 只取最後一次工具呼叫之後的文字', () => {
+    assert.equal(artifacts.finalReplyText(items), '完成，信件草稿在 drafts/Client-Mail.html');
+    assert.equal(artifacts.finalReplyText([{ blocks: [{ t: 'tool', name: 'Bash' }] }]), '');
+  });
+
+  it('isPathMentioned 以檔名比對，不分大小寫與斜線方向', () => {
+    const fin = artifacts.finalReplyText(items);
+    assert.equal(artifacts.isPathMentioned('C:\\repo\\drafts\\client-mail.html', fin), true);
+    assert.equal(artifacts.isPathMentioned('/repo/scratch.md', fin), false);
+    assert.equal(artifacts.isPathMentioned('/repo/notes/plan.md', fin), false);
+  });
+});

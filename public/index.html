@@ -609,6 +609,20 @@
   </form>
 </dialog>
 
+<dialog id="branchDialog" class="new-dialog" closedby="any" aria-labelledby="branchDialogTitle">
+  <form method="dialog">
+    <h1 id="branchDialogTitle" class="nd-title">開新分支</h1>
+    <p class="cost-body">從「<span id="branchDialogFrom"></span>」分出</p>
+    <label class="nd-label" for="branchPurpose">這條分支要做什麼？（可留空）</label>
+    <input type="text" id="branchPurpose" class="nd-cwd" maxlength="200" autocomplete="off" placeholder="例如：只想弄懂 LF tag，不改程式">
+    <p class="nd-hint muted">會告訴 Agent 它在分支裡，避免它繼續做主線的工作。</p>
+    <div class="nd-foot">
+      <button type="button" id="branchDialogCancel">取消</button>
+      <button type="submit" id="branchDialogOk" value="ok" class="primary">開分支</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="costConfirmDialog" class="new-dialog cost-confirm-dialog" closedby="any" aria-labelledby="costConfirmTitle">
   <form method="dialog">
     <h1 class="nd-title cost-title">

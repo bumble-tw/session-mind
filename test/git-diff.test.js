@@ -317,3 +317,14 @@ describe('cleanPathToken 拒絕殼層特殊字元', () => {
     assert.deepEqual(paths, ['lib/ok.js']);
   });
 });
+
+describe('git-diff: 收納匣判斷', () => {
+  const gd = require('../lib/git-diff');
+  it('smind-diff 區塊一律顯示；Agent 自己跑 git diff 且最終輸出沒提到 diff 則收納', () => {
+    assert.equal(gd.isDiffMentioned({ source: 'block' }, ''), true);
+    assert.equal(gd.isDiffMentioned({ source: 'command' }, '已修好登入流程'), false);
+    assert.equal(gd.isDiffMentioned({ source: 'command' }, '可以看一下 git diff'), true);
+    assert.equal(gd.isDiffMentioned({ source: 'file', diffFilePath: '/r/out/fix.patch' }, '已產生 fix.patch'), true);
+    assert.equal(gd.isDiffMentioned({ source: 'file', diffFilePath: '/r/out/fix.patch' }, '完成'), false);
+  });
+});

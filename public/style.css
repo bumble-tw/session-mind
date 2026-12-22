@@ -1473,6 +1473,23 @@ button.mini { font-size: 12px; padding: 3px 9px; }
   background: var(--branch); color: #fff; border-color: var(--branch);
 }
 
+/* 側邊收納匣鈕：Agent 過程中讀寫、最終輸出沒提到的 md / html / diff 收在這裡，預設收起 */
+.node-stash-btn {
+  position: absolute; z-index: 5;
+  height: 20px; padding: 0 6px; gap: 3px; border-radius: 999px;
+  display: inline-flex; align-items: center;
+  font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums;
+  background: var(--panel); color: var(--muted); border: 1px dashed var(--line);
+  box-shadow: var(--shadow-sm); cursor: pointer;
+  transition: background-color .14s, color .14s, border-color .14s;
+}
+/* 心智圖：卡片展開在下方；鈕放節點右上角（底部整排會被 hover 動作列蓋住，右側中央是摺疊鈕與主軸連線） */
+.canvas[data-layout="mindmap"] .node-stash-btn { right: 12px; top: -11px; }
+/* 樹狀：卡片展開在右側同一列，鈕放節點右緣上方（避開中央水平連線；下方留給主軸與分支） */
+.canvas[data-layout="tree"] .node-stash-btn { left: calc(100% + 6px); top: 4px; }
+.node-stash-btn:hover, .node-stash-btn:focus-visible { color: var(--accent); border-color: var(--accent); background: var(--panel-elev); }
+.node-stash-btn.is-open { border-style: solid; color: var(--accent); }
+
 /* ---- 內嵌終端機面板 ---- */
 .term-panel {
   grid-area: term; min-width: 0;

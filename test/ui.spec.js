@@ -1100,7 +1100,7 @@ test('節點觸發 AI 摘要圖卡支線、自動偵測 MD/HTML 產出卡片與�
         content: [
           { type: 'tool_use', id: 'tu-art-md', name: 'Write', input: { file_path: mailMd, content: '...' } },
           { type: 'tool_use', id: 'tu-art-html', name: 'Write', input: { file_path: mailHtml, content: '...' } },
-          { type: 'text', text: '已整理完成並寫入 MD 與 HTML 草稿。' },
+          { type: 'text', text: '已整理完成並寫入 client-followup.md 與 client-followup.html 草稿。' },
         ],
       },
     });
@@ -1181,6 +1181,93 @@ test('節點觸發 AI 摘要圖卡支線、自動偵測 MD/HTML 產出卡片與�
   }
 });
 
+test('側卡片收納匣：最終輸出沒提到的 MD 預設收起、提到的照常顯示，兩者都可整組收合到側邊，展開後也不佔正下方主軸', async ({ page }) => {
+  const demoDir = path.join(__dirname, 'fixture', 'C--demo');
+  const demoFile = path.join(demoDir, 'demo.jsonl');
+  const origContent = fs.readFileSync(demoFile, 'utf8');
+  const tmpFilesDir = path.join(demoDir, '_e2e-stash');
+  const scratchMd = path.join(tmpFilesDir, 'scratch-notes.md');
+  const reportMd = path.join(tmpFilesDir, 'login-fix-report.md');
+
+  try {
+    await waitForDemoTree(page);
+    fs.mkdirSync(tmpFilesDir, { recursive: true });
+    fs.writeFileSync(scratchMd, '# 中途筆記\n\n只是 Agent 自己整理用的。', 'utf8');
+    fs.writeFileSync(reportMd, '# 登入修復報告\n\n修了 session 過期判斷。', 'utf8');
+    const lines = [
+      { type: 'user', uuid: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', parentUuid: '3865b28c-7b80-48e1-8fa9-8befa3b3615f', timestamp: '2026-12-04T05:40:00Z', sessionId: 'demo', cwd: demoDir, message: { role: 'user', content: '幫我修一下登入流程' } },
+      { type: 'assistant', uuid: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', parentUuid: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', timestamp: '2026-12-04T05:40:04Z', sessionId: 'demo', cwd: demoDir, message: { id: 'msg-stash-1', content: [
+        { type: 'tool_use', id: 'tu-stash-md', name: 'Write', input: { file_path: scratchMd, content: '...' } },
+        { type: 'tool_use', id: 'tu-stash-report', name: 'Write', input: { file_path: reportMd, content: '...' } },
+        { type: 'text', text: '登入流程已修好，說明寫在 login-fix-report.md。' },
+      ] } },
+      { type: 'user', uuid: 'ffffffff-ffff-4fff-8fff-ffffffffffff', parentUuid: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', timestamp: '2026-12-04T05:40:05Z', sessionId: 'demo', cwd: demoDir, message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'tu-stash-md', content: 'ok' },
+        { type: 'tool_result', tool_use_id: 'tu-stash-report', content: 'ok' },
+      ] } },
+    ];
+    fs.appendFileSync(demoFile, '\n' + lines.map(l => JSON.stringify(l)).join('\n') + '\n', 'utf8');
+
+    const parent = page.locator('#nodes .node', { hasText: '幫我修一下登入流程' });
+    const stashBtn = parent.locator('[data-stash-toggle]');
+    const arts = page.locator('#nodes .node.artifact');
+    const reportCard = page.locator('#nodes .node.artifact', { hasText: '登入修復報告' });
+    const card = page.locator('#nodes .node.artifact', { hasText: '中途筆記' });
+
+    // 預設：有提到的報告顯示，沒提到的中途筆記收起（鈕顯示收著 1 張）
+    await expect(stashBtn).toBeVisible({ timeout: 6000 });
+    await expect(reportCard).toHaveCount(1, { timeout: 5000 });
+    await expect(card).toHaveCount(0);
+    await expect(stashBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(stashBtn).toContainText('1');
+
+    // 點一下：全部展開
+    await stashBtn.click();
+    await expect(arts).toHaveCount(2, { timeout: 5000 });
+    await expect(stashBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // 再點一下：連原本顯示的報告也一起收進側邊
+    await stashBtn.click();
+    await expect(arts).toHaveCount(0, { timeout: 5000 });
+    await expect(stashBtn).toContainText('2');
+
+    // 重新整理後仍維持收合
+    await page.reload();
+    await expect(parent.locator('[data-stash-toggle]')).toBeVisible({ timeout: 6000 });
+    await expect(arts).toHaveCount(0);
+
+    await stashBtn.click();
+    await expect(arts).toHaveCount(2, { timeout: 5000 });
+
+    // 心智圖：卡片放在父節點下方，不在父節點右側同一水平線（主軸）上
+    const pb = await parent.boundingBox();
+    const cb = await card.boundingBox();
+    expect(cb.y).toBeGreaterThanOrEqual(pb.y + pb.height);
+
+    // 樹狀：卡片放在父節點同一列的右側（下方留給主軸與分支）
+    await page.locator('#layoutSwitch button[data-layout="tree"]').click();
+    await expect(page.locator('#canvas')).toHaveAttribute('data-layout', 'tree');
+    await expect.poll(async () => {
+      const p2 = await parent.boundingBox();
+      const c2 = await card.boundingBox();
+      return c2.x >= p2.x + p2.width && Math.abs(c2.y - p2.y) < 2;
+    }, { timeout: 4000 }).toBe(true);
+    // 收合後可再點收納鈕（樹狀模式在右側）
+    await stashBtn.click();
+    await expect(arts).toHaveCount(0, { timeout: 5000 });
+    await stashBtn.click();
+    await expect(arts).toHaveCount(2, { timeout: 5000 });
+    await page.locator('#layoutSwitch button[data-layout="mindmap"]').click();
+
+    await stashBtn.click();
+    await expect(arts).toHaveCount(0, { timeout: 5000 });
+  } finally {
+    fs.writeFileSync(demoFile, origContent, 'utf8');
+    fs.rmSync(tmpFilesDir, { recursive: true, force: true });
+    await page.evaluate(() => localStorage.removeItem('smind.sideMode.v1')).catch(() => {});
+  }
+});
+
 async function removeSummaryCards(page) {
   const headers = { origin: 'http://127.0.0.1:4399', 'x-session-mind': '1' };
   const ids = await page.locator('#nodes .node.summary').evaluateAll(els => els.map(e => e.dataset.id)).catch(() => []);
@@ -1239,6 +1326,7 @@ test('點擊「接續」與「新分支」應立即彈出預覽節點，且「�
   await waitForDemoTree(page);
 
   const mockTerms = [];
+  const openBodies = [];
   // 攔截 open 端點回傳模擬的存活終端機（避免測試環境 CLAUDE_BIN=/usr/bin/true 立即結束）
   await page.route('**/api/group/*/open', async (route) => {
     const reqUrl = route.request().url();
@@ -1246,6 +1334,7 @@ test('點擊「接續」與「新分支」應立即彈出預覽節點，且「�
     const groupKey = m ? decodeURIComponent(m[1]) : '';
     const postBody = route.request().postDataJSON() || {};
     const isBranch = !!postBody.branch;
+    openBodies.push(postBody);
     const term = {
       id: isBranch ? 'term-mock-branch-1' : 'term-mock-resume-1',
       engine: 'claude',
@@ -1310,6 +1399,27 @@ test('點擊「接續」與「新分支」應立即彈出預覽節點，且「�
   // 3. 再開「新分支」→ 新分支預覽變成作用中，原接續預覽切為背景分頁提示，CLI 狀態列同步改為「新分支預覽」
   await reactNode.hover();
   await reactNode.locator('[data-act="branch"]').click();
+  const branchDialog = page.locator('#branchDialog');
+  await expect(branchDialog).toBeVisible();
+  await expect(page.locator('#branchDialogFrom')).toContainText('用網頁版，React');
+  await expect(page.locator('#branchPurpose')).toBeFocused();
+  const dialogAxe = await new AxeBuilder({ page }).include('#branchDialog').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(dialogAxe.violations.filter(v => v.impact === 'critical' || v.impact === 'serious')).toEqual([]);
+  await page.screenshot({ path: path.join(SHOT_DIR, 'branch-dialog.png') });
+  // 取消或 Esc 都不應開分支
+  await page.locator('#branchDialogCancel').click();
+  await expect(branchDialog).toBeHidden();
+  await reactNode.hover();
+  await reactNode.locator('[data-act="branch"]').click();
+  await page.keyboard.press('Escape');
+  await expect(branchDialog).toBeHidden();
+  expect(openBodies.filter(b => b.branch)).toHaveLength(0);
+  // 填寫目的後按 Enter 送出
+  await reactNode.hover();
+  await reactNode.locator('[data-act="branch"]').click();
+  await page.locator('#branchPurpose').fill('只比較 React 與 Vue');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => openBodies.filter(b => b.branch).map(b => b.purpose)).toEqual(['只比較 React 與 Vue']);
   const branchGhost = page.locator('#nodes .node.ghost.ghost-branch');
   await expect(branchGhost).toHaveCount(1, { timeout: 4000 });
   await expect(branchGhost).toHaveClass(/\bghost-active\b/);

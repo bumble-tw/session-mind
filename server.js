@@ -20,6 +20,7 @@ const projectLinks = require('./lib/project-links');
 const skillDraft = require('./lib/skill-draft');
 const agySkills = require('./lib/agy-skills');
 const stateFile = require('./lib/state-file');
+const branchNote = require('./lib/branch-note');
 const adr = require('./lib/adr');
 const wsl = require('./lib/wsl');
 const archify = require('./lib/archify');
@@ -115,7 +116,7 @@ const ID_RE = /^[A-Za-z0-9._-]+$/;
 // 計算目前後端程式碼的修改時間戳，供 launch.js 偵測背景程序是否已過期並自動重啟
 function codeStamp() {
   let max = 0;
-  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js', 'lib/state-file.js']) {
+  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js', 'lib/state-file.js', 'lib/branch-note.js']) {
     try { max = Math.max(max, Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs)); } catch { /* ignore */ }
   }
   return max;
@@ -1355,6 +1356,7 @@ terminal.setActivityProbe(async (items) => {
 // 從群組中的某個節點開啟內嵌終端機（支援 Claude 與 Antigravity）
 async function openInGroup(key, body) {
   const { source, a, sts } = await buildGroup(key, { includePayload: false });
+  const from = body.from || (a.latest && a.latest.leaf);
 
   if (source === 'agy') {
     if (body.branch) throw Object.assign(new Error('Antigravity 對話暫不支援從歷史節點分岔，請直接接續對話'), { code: 400 });
@@ -1382,7 +1384,6 @@ async function openInGroup(key, body) {
     return { term, reused: false, forked: false };
   }
 
-  const from = body.from || (a.latest && a.latest.leaf);
   if (!from || !a.turns.has(from)) throw Object.assign(new Error('找不到要接續的節點'), { code: 400 });
   const confirmed = !!body.confirmed;
   if (from === 'root') throw Object.assign(new Error('要從頭開始請用「＋ 新對話」'), { code: 400 });
@@ -1482,6 +1483,19 @@ async function openInGroup(key, body) {
   const srcTurn = a.turns.get(from);
   const srcAnn = annotations.get(from);
   const anchorLabel = ((srcAnn && srcAnn.title) || (srcTurn && (srcTurn.summaryText || srcTurn.text)) || a.title || '').replace(/\s+/g, ' ').trim().slice(0, 36);
+  // 告訴 Agent 它在分支裡。因外部終端機占用而自動分岔（external）時，使用者是想接續主線，因此不附說明
+  if (forked && reason === 'branch') {
+    await branchNote.writeForFork({
+      sessionId,
+      transcriptFile: forkedFile,
+      wslDistro,
+      cwd,
+      turns: a.turns,
+      fromId: from,
+      anchor: (srcAnn && srcAnn.title) || (srcTurn && (srcTurn.summaryText || srcTurn.text)) || a.title || '',
+      purpose: typeof body.purpose === 'string' ? body.purpose : '',
+    });
+  }
   const prefix = forked ? '⑂ 分支' : '接續';
   const term = terminal.create({
     engine: 'claude',
@@ -1622,6 +1636,7 @@ async function handleAction(req, res, action, key) {
         }
       }
       // 同步處理受影響的內嵌終端機：已移除的分岔檔關閉分頁；已改寫的 session 重啟以清除 CLI 記憶體中的舊回合
+      for (const sid of pruned.removedSessions) branchNote.remove(sid);
       const removedSet = new Set(pruned.removedSessions);
       const rewrittenSet = new Set(pruned.rewrittenSessions);
       const closedTerms = [];
@@ -1949,6 +1964,7 @@ async function handleAction(req, res, action, key) {
             })() : latestSt.leaf) : '';
             if (forkedLeaf === closingTerm.anchorTurnId) {
               await fs.promises.unlink(closingTerm._forkedFile).catch(() => {});
+              branchNote.remove(closingTerm.sessionId);
               claudeStates.delete(closingTerm._forkedFile);
               metaCache.delete(closingTerm._forkedFile);
               invalidateListCaches(closingTerm.groupKey);
