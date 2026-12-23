@@ -13,6 +13,7 @@ const { forkSession } = require('./lib/fork');
 const prune = require('./lib/prune');
 const { buildExportJson, sanitizeFilename } = require('./lib/export');
 const terminal = require('./lib/terminal');
+const shellOwner = require('./lib/shell-owner');
 const { coldCheck, coldMessage, precompactMessage, postCompactMessage, compactThresholdOf, postCompactTurnOf, PRECOMPACT_WARN_RATIO } = require('./lib/cost-guard');
 const annotations = require('./lib/annotations');
 const skills = require('./lib/skills');
@@ -116,7 +117,7 @@ const ID_RE = /^[A-Za-z0-9._-]+$/;
 // 計算目前後端程式碼的修改時間戳，供 launch.js 偵測背景程序是否已過期並自動重啟
 function codeStamp() {
   let max = 0;
-  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js', 'lib/state-file.js', 'lib/branch-note.js']) {
+  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js', 'lib/state-file.js', 'lib/branch-note.js', 'lib/shell-owner.js']) {
     try { max = Math.max(max, Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs)); } catch { /* ignore */ }
   }
   return max;
@@ -2203,6 +2204,17 @@ async function findNewAgySession({ minMtime = 0, knownIds = null, ownedIds = nul
   return best;
 }
 
+// 本機與各 WSL 發行版目前登錄中的 claude 程序（WSL 來源帶 wslDistro）
+async function listLiveClaudeEntries() {
+  const roots = (await getClaudeRoots()).filter(r => r.wslDistro);
+  const lists = await Promise.all([
+    readLiveSessionEntries(LIVE_DIR, { checkPid: true }),
+    ...roots.map(async r => (await readLiveSessionEntries(path.join(path.dirname(r.root), 'sessions'), { checkPid: false }))
+      .map(j => ({ ...j, wslDistro: r.wslDistro }))),
+  ]);
+  return lists.flat();
+}
+
 async function findNewSessionForShell(termId, since) {
   const t = termId ? terminal.get(termId) : null;
   if (!t) return null;
@@ -2213,8 +2225,22 @@ async function findNewSessionForShell(termId, since) {
   const minMtime = since - 60_000;
   let best = null;
 
+  // 先以程序證據判定：確定在此分頁執行的 claude 直接綁定（含 --resume 既有對話，即使另有分頁開著同一個 session）；
+  // 確定在別處執行的則排除，避免下方「最新紀錄檔」推測誤抓其他終端機的對話
+  const { mine, foreign } = await shellOwner.classify(t, await listLiveClaudeEntries());
+  if (mine.length) {
+    const j = mine[0];
+    let s = await findClaudeSessionInCwd(j.sessionId, j.cwd);
+    if (!s && (Date.now() - lastFindFallbackScanAt > 3000)) {
+      lastFindFallbackScanAt = Date.now();
+      s = (await listClaudeSessions({ fresh: true })).find(x => x.id === j.sessionId) || null;
+    }
+    if (!s || !s.group.startsWith('g-')) return null; // 尚未送出第一則提問，等下次輪詢
+    best = s;
+  }
+
   // 優先 O(1) 直查 shell 初始工作目錄對應的本機與 WSL Claude 專案目錄
-  if (t.cwd) {
+  if (!best && t.cwd) {
     const roots = await getClaudeRoots();
     const winSlug = slug(t.cwd);
     const wslCwd = wsl.winToWslPath(t.cwd);
@@ -2227,7 +2253,7 @@ async function findNewSessionForShell(termId, since) {
       for (const f of files) {
         if (f.startsWith('agent-')) continue;
         const id = f.slice(0, -6);
-        if (knownClaude.has(id) || owned.has(id)) continue;
+        if (knownClaude.has(id) || owned.has(id) || foreign.has(id)) continue;
         const file = path.join(dir, f);
         let st;
         try { st = await fs.promises.stat(file); } catch { continue; }
@@ -2251,13 +2277,13 @@ async function findNewSessionForShell(termId, since) {
   if (!best && (Date.now() - lastFindFallbackScanAt > 3000)) {
     lastFindFallbackScanAt = Date.now();
     const recentClaude = (await listClaudeSessions({ fresh: true }))
-      .filter(s => s.mtime >= minMtime && s.group.startsWith('g-') && !knownClaude.has(s.id) && !owned.has(s.id))
+      .filter(s => s.mtime >= minMtime && s.group.startsWith('g-') && !knownClaude.has(s.id) && !owned.has(s.id) && !foreign.has(s.id))
       .sort((a, b) => b.mtime - a.mtime)[0];
     if (recentClaude) best = recentClaude;
   }
 
   // 僅針對不在 knownAgy 清單中的新目錄檢查是否在 shell / WSL 內手動啟動 agy
-  const recentAgy = await findNewAgySession({ minMtime, knownIds: knownAgy, ownedIds: owned });
+  const recentAgy = mine.length ? null : await findNewAgySession({ minMtime, knownIds: knownAgy, ownedIds: owned });
   if (recentAgy && (!best || recentAgy.mtime > best.mtime)) {
     best = recentAgy;
   }

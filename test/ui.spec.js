@@ -822,6 +822,41 @@ test('左側清單支援時間／專案分組、精簡雙行與緊湊模式、�
   }
 });
 
+test('封存終端機仍開啟中的對話需先確認，取消則不封存（單筆與批次）', async ({ page }) => {
+  let archiveCalls = 0;
+  await page.route('**/api/groups', async (route) => {
+    const res = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const list = (await res.json()).map(g => ({ ...g, live: true, archived: false }));
+    await route.fulfill({ json: list });
+  });
+  await page.route('**/api/group/*/meta', (route) => { archiveCalls++; return route.fulfill({ json: { ok: true } }); });
+  await page.route('**/api/groups/batch', (route) => { archiveCalls++; return route.fulfill({ json: { ok: true } }); });
+  await page.goto('/');
+  const item = page.locator('#sessList li.is-live').first();
+  await expect(item).toBeVisible();
+
+  const messages = [];
+  let accept = false;
+  page.on('dialog', (d) => { messages.push(d.message()); return accept ? d.accept() : d.dismiss(); });
+
+  await item.hover();
+  await item.locator('[data-archive]').click();
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain('終端機仍開啟中');
+  await expect(item).toBeVisible();
+
+  await page.locator('#sideMoreBtn').click();
+  await page.locator('#batchModeBtn').click();
+  await page.locator('#batchSelectAll').check();
+  await page.locator('#batchArchiveBtn').click();
+  expect(messages).toHaveLength(2);
+  expect(archiveCalls).toBe(0);
+
+  accept = true;
+  await page.locator('#batchArchiveBtn').click();
+  await expect.poll(() => archiveCalls).toBe(1);
+});
+
 test('Archify 說明圖支線：畫布縮圖卡片、右側互動檢視、全螢幕彈窗與無障礙檢查', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));

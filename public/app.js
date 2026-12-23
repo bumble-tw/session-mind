@@ -1032,10 +1032,19 @@ async function togglePinGroup(key) {
   }
 }
 
+// 封存會讓對話從一般清單消失，仍開著終端機時先確認，避免誤點後以為對話斷線遺失
+function confirmArchiveLive(groups) {
+  const live = groups.filter(g => g && !g.archived && getLiveState(g).live);
+  if (!live.length) return true;
+  const names = live.slice(0, 5).map(g => `「${g.title}」`).join('\n') + (live.length > 5 ? `\n…等 ${live.length} 個` : '');
+  return window.confirm(`以下對話的終端機仍開啟中：\n${names}\n\n封存後會從清單隱藏（終端機不會關閉），可在左下「已封存」還原。確定要封存？`);
+}
+
 async function toggleArchiveGroup(key) {
   const g = state.groups.find(x => x.key === key);
   if (!g) return;
   const next = !g.archived;
+  if (next && !confirmArchiveLive([g])) return;
   const prevArchived = g.archived;
   const prevPinned = g.pinned;
   g.archived = next;
@@ -1091,6 +1100,7 @@ $('batchSelectAll').addEventListener('change', (e) => {
 $('batchPinBtn').addEventListener('click', () => applyBatchPatch({ pinned: true }, '已釘選'));
 $('batchArchiveBtn').addEventListener('click', () => {
   const next = !state.showArchived;
+  if (next && !confirmArchiveLive(state.groups.filter(g => state.batchSelected.has(g.key)))) return;
   applyBatchPatch({ archived: next }, next ? '已封存' : '已還原');
 });
 
