@@ -531,6 +531,7 @@ button.mini { font-size: 12px; padding: 3px 9px; }
 .edges path.edge.dim { stroke-width: 1.8; stroke-opacity: .42; }
 .edges path.edge.branch-start-edge { stroke-width: 2.3; stroke-dasharray: 6 3; }
 .edges path.edge.branch-start-edge.active { stroke-dasharray: none; stroke-width: 2.6; }
+.edges path.edge.cleared-edge, .edges path.edge.cleared-edge.active { stroke-dasharray: 2 6; stroke-linecap: round; }
 .edges path.edge.ghost-edge {
   stroke-width: 2.2;
   stroke-dasharray: 6 5;
@@ -2823,6 +2824,12 @@ button.node-load-badge.skill:hover { background: var(--b5); color: var(--bg); }
 .cost-confirm-dialog.suggesting { margin: auto auto 28px; }
 .cost-confirm-dialog.suggesting::backdrop { background: rgba(0, 0, 0, 0.12); backdrop-filter: none; }
 .node .compact-fork-pill { margin: 4px 0 2px; align-self: flex-start; }
+.cleared-pill {
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+  margin: 4px 0 2px; align-self: flex-start;
+  padding: 1px 6px; border-radius: 999px; font-size: 10.5px; white-space: nowrap;
+  color: var(--muted); border: 1px dashed var(--line); background: var(--panel2);
+}
 .cold-cache-pill {
   display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
   padding: 1px 6px; border-radius: 999px; font-size: 10.5px; white-space: nowrap;

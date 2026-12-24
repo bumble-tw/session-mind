@@ -14,6 +14,7 @@ const prune = require('./lib/prune');
 const { buildExportJson, sanitizeFilename } = require('./lib/export');
 const terminal = require('./lib/terminal');
 const shellOwner = require('./lib/shell-owner');
+const clearLinks = require('./lib/clear-links');
 const { coldCheck, coldMessage, precompactMessage, postCompactMessage, compactThresholdOf, postCompactTurnOf, PRECOMPACT_WARN_RATIO } = require('./lib/cost-guard');
 const annotations = require('./lib/annotations');
 const skills = require('./lib/skills');
@@ -117,7 +118,7 @@ const ID_RE = /^[A-Za-z0-9._-]+$/;
 // 計算目前後端程式碼的修改時間戳，供 launch.js 偵測背景程序是否已過期並自動重啟
 function codeStamp() {
   let max = 0;
-  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js', 'lib/state-file.js', 'lib/branch-note.js', 'lib/shell-owner.js']) {
+  for (const f of ['server.js', 'lib/parse.js', 'lib/parse-agy.js', 'lib/archify.js', 'lib/artifacts.js', 'lib/git-diff.js', 'lib/summaries.js', 'lib/terminal.js', 'lib/fork.js', 'lib/prune.js', 'lib/annotations.js', 'lib/export.js', 'lib/wsl.js', 'lib/config.js', 'lib/vault.js', 'lib/adr.js', 'lib/explore.js', 'lib/routes-knowledge.js', 'lib/fs-async.js', 'lib/http-cache.js', 'lib/state-file.js', 'lib/branch-note.js', 'lib/shell-owner.js', 'lib/clear-links.js']) {
     try { max = Math.max(max, Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs)); } catch { /* ignore */ }
   }
   return max;
@@ -211,6 +212,9 @@ function extractClaudePrompt(content) {
   return cleanPromptTitle(unwrapped.summaryText || unwrapped.text);
 }
 
+// 畫板 key：以第一個節點 uuid 分組；/clear 後的新對話沿著接續關聯併回原畫板
+const claudeGroupKey = (root, id) => (root ? `g-${clearLinks.rootOf(root)}` : `s-${id}`);
+
 async function claudeSessionMeta(file, st) {
   const hit = lruGet(metaCache, file);
   if (hit && hit.mtimeMs === st.mtimeMs) return hit;
@@ -224,6 +228,8 @@ async function claudeSessionMeta(file, st) {
     cwd: (hit && hit.cwd) || '',
     firstPrompt: (hit && hit.firstPrompt) || '',
     root: (hit && hit.root) || '',
+    rootTs: (hit && hit.rootTs) || '',
+    rootIsClear: !!(hit && hit.rootIsClear),
     headScanned: !!(hit && hit.headScanned),
   };
   const tailLen = Math.min(st.size, 64 * 1024);
@@ -256,7 +262,12 @@ async function claudeSessionMeta(file, st) {
       if (!line) continue;
       let r; try { r = JSON.parse(line); } catch { continue; }
       if (!meta.cwd && r.cwd) meta.cwd = detachStr(String(r.cwd));
-      if (!meta.root && r.type === 'user' && r.uuid && !r.isMeta && !r.isSidechain) meta.root = detachStr(String(r.uuid));
+      if (!meta.root && r.type === 'user' && r.uuid && !r.isMeta && !r.isSidechain) {
+        meta.root = detachStr(String(r.uuid));
+        meta.rootTs = detachStr(String(r.timestamp || ''));
+        const c = r.message && r.message.content;
+        meta.rootIsClear = clearLinks.CLEAR_CMD_RE.test(typeof c === 'string' ? c : JSON.stringify(c || ''));
+      }
       if (!meta.firstPrompt && r.type === 'user' && !r.isMeta) {
         const prompt = extractClaudePrompt(r.message && r.message.content);
         if (prompt) meta.firstPrompt = prompt;
@@ -349,7 +360,9 @@ async function listClaudeSessions({ fresh = false, forceWsl = false } = {}) {
         wslDistro: wslDistro || '',
         customTitle: meta.customTitle || '',
         title: meta.title || meta.firstPrompt || '(無標題)', cwd: meta.cwd,
-        group: meta.root ? `g-${meta.root}` : `s-${id}`,
+        group: claudeGroupKey(meta.root, id),
+        cleared: !!clearLinks.anchorOf(meta.root),
+        root: meta.root, rootTs: meta.rootTs, rootIsClear: meta.rootIsClear,
       });
     });
 
@@ -626,7 +639,11 @@ async function listGroups(sourceFilter = '') {
       g.customMtime = s.mtime;
     }
     const t = s.title.trim().split('\n')[0];
-    if (!g.title || (g.title.startsWith('⑂') && !t.startsWith('⑂'))) g.title = t;
+    // 畫板名稱沿用原對話，不被 /clear 後的新對話蓋掉
+    if (!g.title || (g.titleCleared && !s.cleared) || (g.titleCleared === s.cleared && g.title.startsWith('⑂') && !t.startsWith('⑂'))) {
+      g.title = t;
+      g.titleCleared = s.cleared;
+    }
   }
   for (const s of agyList) {
     groups.set(s.group, {
@@ -1007,13 +1024,14 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
     sts.map(s => `${s.file}:${s.version}:${s.mtimeMs}`).join('|'),
     subagents.map(s => `${s.file}:${s.version}:${s.mtimeMs}:${(now - s.mtimeMs < 8000) ? 1 : 0}`).join('|'),
     ids.map(id => (sessionLive[id] ? '1' : '0')).join(''),
+    clearLinks.rev(),
   ].join('#');
   const hit = lruGet(groupAssembleCache, key);
   let rawA;
   if (hit && hit.sig === asmSig) {
     rawA = hit.a;
   } else {
-    rawA = assemble(sts, { subagents, sessionLive, now });
+    rawA = assemble(sts, { subagents, sessionLive, now, clearAnchorOf: clearLinks.anchorOf });
     lruSet(groupAssembleCache, key, { sig: asmSig, a: rawA }, MAX_ASSEMBLE_CACHE);
   }
   let diagSig = '';
@@ -1114,7 +1132,7 @@ async function assembleGroupFull(key, { fullTools = false } = {}) {
   const probeSts = mainSig.map(([file, mtimeMs]) => ({ file, id: path.basename(file, '.jsonl'), mtimeMs }));
   const subFiles = await discoverSubagentFilesForSessions(probeSts);
   const subSig = await statSigList(subFiles.map(x => x.file));
-  const sig = JSON.stringify([mainSig, subSig]);
+  const sig = JSON.stringify([mainSig, subSig, clearLinks.rev()]);
   let hit = fullCacheGet(cacheKey, sig);
   if (!hit) {
     const sts = await mapLimit(files, 8, async (f) => {
@@ -1127,7 +1145,7 @@ async function assembleGroupFull(key, { fullTools = false } = {}) {
       await s.updateAsync();
       return s;
     });
-    hit = { sts, raw: assemble(sts, { subagents }) };
+    hit = { sts, raw: assemble(sts, { subagents, clearAnchorOf: clearLinks.anchorOf }) };
     const totalBytes = [...mainSig, ...subSig].reduce((n, x) => n + Math.max(0, x[2]), 0);
     fullCacheSet(cacheKey, sig, hit, totalBytes);
   }
@@ -2083,7 +2101,8 @@ async function findClaudeSessionInCwd(id, cwd) {
       wslDistro: r.wslDistro || '',
       customTitle: meta.customTitle || '',
       title: meta.title || meta.firstPrompt || '(無標題)', cwd: meta.cwd,
-      group: meta.root ? `g-${meta.root}` : `s-${id}`,
+      group: claudeGroupKey(meta.root, id),
+      root: meta.root, rootTs: meta.rootTs, rootIsClear: meta.rootIsClear,
     };
   }
   return null;
@@ -2130,16 +2149,46 @@ async function readLiveSessionEntries(dir, { checkPid }) {
   return entries;
 }
 
+// 「單純 CLI」分頁：claude 由使用者在 shell 內啟動，以程序證據判定；只跟隨同一個 claude 程序切換 session
+async function pickShellRebindCandidate(t, entries, ownedByOthers) {
+  const { mine } = await shellOwner.classify(t, entries);
+  const cur = mine.find(j => j.sessionId === t.sessionId);
+  if (cur) return { current: cur, next: null };
+  const seen = t._liveSeen;
+  const next = seen && seen.sessionId === t.sessionId
+    ? mine.find(j => j.pid === seen.pid && j.startedAt === seen.startedAt && !ownedByOthers.has(j.sessionId))
+    : null;
+  return { current: null, next: next || null };
+}
+
+// 執行 /clear 的當下，原 session 停在哪個節點，新對話就接在那個節點之後
+async function linkClearedSession(t, j, s) {
+  if (!clearLinks.isClearOf({
+    seen: t._liveSeen, entry: j, prevSessionId: t.sessionId,
+    rootIsClear: s.rootIsClear, rootTs: s.rootTs, isWsl: !!s.wslDistro,
+  })) return false;
+  const prev = await findClaudeSessionInCwd(t.sessionId, t.cwd) || (await listClaudeSessions()).find(x => x.id === t.sessionId);
+  if (!prev || !prev.root) return false;
+  invalidateListCaches(prev.group); // 剛產生的檔案可能還不在清單快取內
+  const { sts } = await buildGroup(prev.group, { includePayload: false });
+  const st = sts.find(x => x.id === prev.id);
+  if (!st || !st.leaf || st.leaf === 'root') return false;
+  return clearLinks.add(s.root, { anchor: st.leaf, root: prev.root });
+}
+
 let rebindInFlight = false;
 async function syncClearedClaudeSessions() {
   if (rebindInFlight) return;
-  const terms = terminal.list().filter(t => t.alive && t.engine === 'claude' && t.sessionId);
+  const terms = terminal.list().filter(t => t.alive && (t.engine === 'claude' || t.engine === 'shell') && t.sessionId);
   if (!terms.length) return;
   rebindInFlight = true;
   try {
+    const readAt = Date.now();
     // 依來源分組讀取 sessions 目錄：'' 為本機，其餘為 WSL 發行版名稱（同發行版可能有多個使用者 home）
     const byDistro = new Map();
-    const needDistros = new Set(terms.map(t => t.wslDistro || ''));
+    // CLI 分頁可能在本機 shell 內再進 WSL 啟動 claude，需一併讀取所有來源
+    const shellEntries = terms.some(t => t.engine === 'shell') ? await listLiveClaudeEntries() : [];
+    const needDistros = new Set(terms.filter(t => t.engine === 'claude').map(t => t.wslDistro || ''));
     if (needDistros.has('')) byDistro.set('', await readLiveSessionEntries(LIVE_DIR, { checkPid: true }));
     const wslNeeded = [...needDistros].filter(Boolean);
     if (wslNeeded.length) {
@@ -2152,18 +2201,40 @@ async function syncClearedClaudeSessions() {
     for (const summary of terms) {
       const t = terminal.get(summary.id);
       if (!t || !t.alive || !t.sessionId) continue;
-      const entries = byDistro.get(t.wslDistro || '') || [];
+      const isShell = t.engine === 'shell';
+      const entries = isShell ? shellEntries : (byDistro.get(t.wslDistro || '') || []);
       if (!entries.length) continue;
       const ownedByOthers = new Set(terms.filter(x => x.id !== t.id).map(x => x.sessionId));
-      const j = pickRebindCandidate(t, entries, ownedByOthers);
+      const picked = isShell
+        ? await pickShellRebindCandidate(t, entries, ownedByOthers)
+        : { current: entries.find(e => e.sessionId === t.sessionId) || null, next: pickRebindCandidate(t, entries, ownedByOthers) };
+      if (picked.current) {
+        const { pid, startedAt } = picked.current;
+        t._liveSeen = { pid, startedAt, sessionId: t.sessionId, at: readAt };
+      }
+      const j = picked.next;
       if (!j) continue;
-      const s = await findClaudeSessionInCwd(j.sessionId, t.cwd);
+      let s = await findClaudeSessionInCwd(j.sessionId, isShell ? j.cwd : t.cwd);
+      // claude 執行中切換過工作目錄時，紀錄檔不在目前 cwd 對應的專案資料夾
+      if (!s && isShell) s = (await listClaudeSessions()).find(x => x.id === j.sessionId) || null;
       if (!s || !s.group.startsWith('g-')) continue; // 新 session 尚未產生第一則提問，下次再綁
       const prevGroup = t.groupKey;
+      try {
+        if (await linkClearedSession(t, j, s)) s = { ...s, group: claudeGroupKey(s.root, s.id) };
+        t._linkFails = 0;
+      } catch (e) {
+        // 檔案暫時被占用時下次輪詢再試；持續失敗則退回舊行為（切到新畫板），不讓分頁卡在舊對話
+        t._linkFails = (t._linkFails || 0) + 1;
+        if (t._linkFails < 5) continue;
+        console.error('/clear 接續關聯寫入失敗，改切到新畫板：', e.message);
+        t._linkFails = 0;
+      }
       t.sessionId = j.sessionId;
       invalidateListCaches(s.group);
       if (prevGroup) invalidateListCaches(prevGroup);
-      terminal.updateMeta(t.id, { groupKey: s.group, label: `S1 · ${(s.title || '').slice(0, 18)}` });
+      // 留在同一畫板時沿用原分頁名稱
+      terminal.updateMeta(t.id, s.group === prevGroup ? { groupKey: s.group } : { groupKey: s.group, label: `S1 · ${(s.title || '').slice(0, 18)}` });
+      notifyGroupStreams(s.group);
     }
   } finally { rebindInFlight = false; }
 }
@@ -2264,7 +2335,7 @@ async function findNewSessionForShell(termId, since) {
           best = {
             source: 'claude',
             id,
-            group: `g-${meta.root}`,
+            group: claudeGroupKey(meta.root, id),
             title: meta.title || meta.firstPrompt || '(無標題)',
             mtime: st.mtimeMs,
           };

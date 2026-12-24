@@ -1892,7 +1892,7 @@ function computeTreeVisualSig(tree, onlyActive, isMM) {
       ? `${t.diffOk ? 1 : 0}:${t.refLabel || ''}:${t.changedCount || 0}:${t.totalAdditions || 0}:${t.totalDeletions || 0}:${(t.paths || []).length}`
       : '';
     const loadBadges = loadMap.get(t.id) ? loadMap.get(t.id).join(',') : '';
-    parts.push(`${t.id}\x1f${t.parent || ''}\x1f${t.kind}${t.stashed ? '~' : ''}\x1f${t.active ? 1 : 0}\x1f${t.current ? 1 : 0}\x1f${t.forkedBranch ? 1 : 0}\x1f${t.errors ? 1 : 0}\x1f${t.interrupted ? 1 : 0}\x1f${t.tools || 0}\x1f${t.leaves.length}\x1f${isRunning}\x1f${t.subagentStatus || ''}\x1f${t.subagentType || ''}\x1f${isMin}\x1f${diagPart}\x1f${artPart}\x1f${sumPart}\x1f${diffPart}\x1f${loadBadges}\x1f${annTitle}\x1f${annTags}\x1f${t.ann && t.ann.pinned ? 1 : 0}\x1f${t.ann && t.ann.concl ? 'c' + (t.ann.concl.links || []).join(',') : ''}\x1f${t.text}`);
+    parts.push(`${t.id}\x1f${t.parent || ''}\x1f${t.kind}${t.stashed ? '~' : ''}\x1f${t.active ? 1 : 0}\x1f${t.current ? 1 : 0}\x1f${t.forkedBranch ? 1 : 0}${t.cleared ? 'x' : ''}\x1f${t.errors ? 1 : 0}\x1f${t.interrupted ? 1 : 0}\x1f${t.tools || 0}\x1f${t.leaves.length}\x1f${isRunning}\x1f${t.subagentStatus || ''}\x1f${t.subagentType || ''}\x1f${isMin}\x1f${diagPart}\x1f${artPart}\x1f${sumPart}\x1f${diffPart}\x1f${loadBadges}\x1f${annTitle}\x1f${annTags}\x1f${t.ann && t.ann.pinned ? 1 : 0}\x1f${t.ann && t.ann.concl ? 'c' + (t.ann.concl.links || []).join(',') : ''}\x1f${t.text}`);
   }
   return parts.join('\x1e');
 }
@@ -2468,7 +2468,7 @@ function renderTree() {
       : '';
     const stashGroup = stashByParent.get(n.id) || null;
     const stashSig = stashGroup ? `${stashGroup.hidden}/${stashGroup.all.map(x => `${x.kind}:${x.artifactType || ''}`).join(',')}` : '';
-    const innerSig = `${stashSig}\x1f${n.kind}\x1f${ghostInnerSig}\x1f${isMin ? 1 : 0}\x1f${canPin ? (isPinned ? 'P' : 'p') : ''}\x1f${canConcl ? (inConcl ? 'C' : 'c') : ''}\x1f${ann && ann.title ? ann.title : ''}\x1f${n.text}\x1f${n.branches}\x1f${branchMetaSig}\x1f${termBadgeSig}\x1f${isLeaf ? 1 : 0}\x1f${canBranch ? 1 : 0}\x1f${canDelete ? 1 : 0}\x1f${hasCollapse ? 1 : 0}\x1f${n.isCollapsed ? n.descCount : -1}\x1f${isSub ? `${n.subagentType || ''}:${isRunning ? 1 : 0}:${n.subagentStatus || ''}:${n.tools || 0}` : ''}\x1f${diagSig}\x1f${artSig}\x1f${sumSig}\x1f${expSig}\x1f${diffSig}\x1f${loadBadgeSig}\x1f${knRefSig}\x1f${coldCueSig}`;
+    const innerSig = `${stashSig}\x1f${n.kind}${n.cleared ? ':cleared' : ''}\x1f${ghostInnerSig}\x1f${isMin ? 1 : 0}\x1f${canPin ? (isPinned ? 'P' : 'p') : ''}\x1f${canConcl ? (inConcl ? 'C' : 'c') : ''}\x1f${ann && ann.title ? ann.title : ''}\x1f${n.text}\x1f${n.branches}\x1f${branchMetaSig}\x1f${termBadgeSig}\x1f${isLeaf ? 1 : 0}\x1f${canBranch ? 1 : 0}\x1f${canDelete ? 1 : 0}\x1f${hasCollapse ? 1 : 0}\x1f${n.isCollapsed ? n.descCount : -1}\x1f${isSub ? `${n.subagentType || ''}:${isRunning ? 1 : 0}:${n.subagentStatus || ''}:${n.tools || 0}` : ''}\x1f${diagSig}\x1f${artSig}\x1f${sumSig}\x1f${expSig}\x1f${diffSig}\x1f${loadBadgeSig}\x1f${knRefSig}\x1f${coldCueSig}`;
 
     const tipParts = [ann && ann.title ? `${ann.title} — ${n.text.slice(0, 120)}` : n.text.slice(0, 160)];
     if (isSub) tipParts.push(`子代理：${n.subagentType || 'Subagent'}${isRunning ? '（執行中）' : ''}`);
@@ -2860,6 +2860,9 @@ function renderTree() {
       const compactForkPill = (n.kind === 'compact' && canBranch)
         ? `<span class="compact-fork-pill" title="壓縮後的節點適合拿來分岔：新分支帶的是壓縮摘要，可以共用主幹壓縮後的快取，比從壓縮前的節點分岔省 Token">${ico('git-branch', 'ico-xs')}<span>從這裡分岔較省</span></span>`
         : '';
+      const clearedPill = n.cleared
+        ? `<span class="cleared-pill" title="在上一個節點的 CLI 執行了 /clear：對話接續在同一個畫板，但 Claude 不會記得這之前的內容">${ico('eraser', 'ico-xs')}<span>上下文已清空</span></span>`
+        : '';
       const coldCachePill = (isLeaf && !isTermActive && n.kind !== 'compact' && coldCue && coldCue.high)
         ? `<span class="cold-cache-pill" title="${esc(coldCue.title)}">${ico('clock', 'ico-xs')}<span>冷快取 · ~${coldCue.ctxK}k</span></span>`
         : '';
@@ -2887,7 +2890,7 @@ function renderTree() {
           ${branchStartPill}
           ${branchPill}
         </div>
-        ${compactForkPill}${coldCachePill}${subMetaHtml}${cardBodyHtml}${acts}${collapseBtn}${stashBtn}${linkPort}`;
+        ${compactForkPill}${clearedPill}${coldCachePill}${subMetaHtml}${cardBodyHtml}${acts}${collapseBtn}${stashBtn}${linkPort}`;
       rec.innerSig = innerSig;
       rec.w = 0;
       rec.h = 0;
@@ -2964,6 +2967,7 @@ function renderTree() {
       activeEdge ? 'edge active' : 'edge dim',
       isGhost ? (n.ghostActive ? 'ghost-edge is-active' : 'ghost-edge is-bg') : '',
       n.isBranchStart ? 'branch-start-edge' : '',
+      n.cleared ? 'cleared-edge' : '',
       isSub ? 'subagent-edge' : '',
       isDiag ? 'diagram-edge' : '',
       isArt ? 'artifact-edge' : '',
@@ -7473,7 +7477,7 @@ if (elEdges) {
       const prevActive = state.activeTerm;
       state.termLiveGroups = map;
       state.activeTerm = activeMeta || null;
-      // 同一個終端機分頁的群組被伺服器改綁（例如在 Claude 內執行 /clear 產生新 session），
+      // 同一個終端機分頁的群組被伺服器改綁（例如在 Claude 內以 /resume 切換對話；/clear 會留在原畫板，不會走到這裡），
       // 若畫布正顯示舊群組，就自動跟著切換到新群組，才能持續抓到新節點
       if (activeMeta && prevActive && prevActive.id === activeMeta.id
           && activeMeta.groupKey && prevActive.groupKey && activeMeta.groupKey !== prevActive.groupKey

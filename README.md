@@ -106,6 +106,7 @@ A discussion often converges over several nodes. **AI Summarize** condenses a br
 
 - **Resume** a leaf to run `claude --resume <id>` (or `agy --resume <id>`). If that session already has a terminal tab open, Session Mind switches to it.
 - **Fork** any historical node (Claude) into a new branch without touching the original.
+- **`/clear` stays on the same canvas.** Run `/clear` in an embedded Claude or plain CLI tab and the new conversation is attached, with a dotted line, to the node that CLI was on. Earlier nodes stay visible; Claude itself still starts with an empty context. Session Mind must be running at the time (links are kept in `~/.session-mind/clear-links.json`; Claude's own logs are untouched).
 - **Conflict guard.** If a session is already open in an external terminal (WezTerm, VS Code…), resuming from Session Mind forks first, so two processes never write the same file.
 - **Idle protection.** Claude tabs idle for 40 minutes get a badge and a one-click cleanup. At 45 minutes they hibernate: the PTY stops, the tab and its output stay, and any key resumes the session. This prevents several idle tabs from all hitting background auto-compact at the 55-minute mark.
 - **New conversation.** Start Claude Code, Antigravity, or a plain shell in any folder. The canvas switches to it as soon as you send the first prompt.
