@@ -50,10 +50,19 @@ const state = {
   lastTreeVisualSig: '',
   lastMinCardsBtnSig: '',
   turnById: new Map(),
+  treeCache: new Map(), // groupKey -> 最近收到的樹（LRU）：切回看過的對話先畫舊資料，再由串流更新
   groupsEtag: '',
   loadHoverSumId: null, // 滑鼠停留中的摘要節點 id（強調其載入連線）
   edgeJump: { key: null, originId: null, targetId: null }, // 紀錄節點連線最近一次點擊跳躍，再點一次跳回原節點
 };
+
+const MAX_TREE_CACHE = 8;
+function cacheTree(key, tree) {
+  if (!key || !tree) return;
+  state.treeCache.delete(key);
+  state.treeCache.set(key, tree);
+  while (state.treeCache.size > MAX_TREE_CACHE) state.treeCache.delete(state.treeCache.keys().next().value);
+}
 
 function setTreeData(tree) {
   state.tree = tree;
@@ -1300,7 +1309,10 @@ function connectGroupStream() {
   const es = new EventSource(groupUrl('stream'));
   state.es = es;
   es.addEventListener('tree', (ev) => {
-    setTreeData(JSON.parse(ev.data));
+    if (state.es !== es) return; // 已切到別的對話，忽略舊串流的殘留事件
+    const tree = JSON.parse(ev.data);
+    cacheTree(state.current && state.current.key, tree);
+    setTreeData(tree);
     if (!state.pendingNew) syncHeaderFromCurrent();
     renderTree();
     renderTermContextBar();
@@ -1342,6 +1354,13 @@ function openGroup(g, { autoTerm = true } = {}) {
   const initBase = g.source === 'agy' ? 'Antigravity (agy)' : 'Claude Code';
   const initSrc = g.wslDistro ? `${initBase} (WSL: ${g.wslDistro})` : initBase;
   $('sessSub').textContent = [initSrc, shortCwd(g.cwd)].filter(Boolean).join(' · ');
+  const cachedTree = state.treeCache.get(g.key);
+  if (cachedTree) {
+    setTreeData(cachedTree);
+    syncHeaderFromCurrent();
+    renderTree();
+    renderTermContextBar();
+  }
   connectGroupStream();
   // 通知其他模組（knowledge.js）群組已切換，取代輪詢 state.current
   document.dispatchEvent(new CustomEvent('sm:group-change', { detail: { key: g.key } }));
@@ -1889,7 +1908,7 @@ function computeTreeVisualSig(tree, onlyActive, isMM) {
       ? `${t.summaryStatus || ''}:${t.summaryLayout || ''}:${t.summarySource || ''}:${t.summaryError || ''}:${(t.summaryItems || []).map(x => `${x.icon}|${x.label}|${x.detail}`).join(';')}:${(t.summaryLinks || []).join(',')}`
       : '';
     const diffPart = t.kind === 'diff'
-      ? `${t.diffOk ? 1 : 0}:${t.refLabel || ''}:${t.changedCount || 0}:${t.totalAdditions || 0}:${t.totalDeletions || 0}:${(t.paths || []).length}`
+      ? `${t.diffPending ? 'P' : ''}${t.diffOk ? 1 : 0}:${t.refLabel || ''}:${t.changedCount || 0}:${t.totalAdditions || 0}:${t.totalDeletions || 0}:${(t.paths || []).length}`
       : '';
     const loadBadges = loadMap.get(t.id) ? loadMap.get(t.id).join(',') : '';
     parts.push(`${t.id}\x1f${t.parent || ''}\x1f${t.kind}${t.stashed ? '~' : ''}\x1f${t.active ? 1 : 0}\x1f${t.current ? 1 : 0}\x1f${t.forkedBranch ? 1 : 0}${t.cleared ? 'x' : ''}\x1f${t.errors ? 1 : 0}\x1f${t.interrupted ? 1 : 0}\x1f${t.tools || 0}\x1f${t.leaves.length}\x1f${isRunning}\x1f${t.subagentStatus || ''}\x1f${t.subagentType || ''}\x1f${isMin}\x1f${diagPart}\x1f${artPart}\x1f${sumPart}\x1f${diffPart}\x1f${loadBadges}\x1f${annTitle}\x1f${annTags}\x1f${t.ann && t.ann.pinned ? 1 : 0}\x1f${t.ann && t.ann.concl ? 'c' + (t.ann.concl.links || []).join(',') : ''}\x1f${t.text}`);
@@ -2461,7 +2480,7 @@ function renderTree() {
     const coldCueSig = coldCue ? `${coldCue.high ? 'H' : 'M'}:${coldCue.ctxK}` : '';
     const expSig = isExp ? `${n.exploreStatus || ''}:${n.exploreSummary || ''}:${n.exploreError || ''}:${n.updatedAt || ''}` : '';
     const diffSig = isDiff
-      ? `${n.diffOk ? 1 : 0}:${n.refLabel || ''}:${n.changedCount || 0}:${n.totalAdditions || 0}:${n.totalDeletions || 0}:${n.diffError || ''}:${(n.fileStats || []).map(f => `${f.path}:${f.status}:${f.additions}:${f.deletions}`).join(';')}`
+      ? `${n.diffPending ? 'P' : ''}${n.diffOk ? 1 : 0}:${n.refLabel || ''}:${n.changedCount || 0}:${n.totalAdditions || 0}:${n.totalDeletions || 0}:${n.diffError || ''}:${(n.fileStats || []).map(f => `${f.path}:${f.status}:${f.additions}:${f.deletions}`).join(';')}`
       : '';
     const knRefSig = (ann && ((ann.cards && ann.cards.length) || (ann.adrs && ann.adrs.length)))
       ? `c:${(ann.cards || []).join(',')}|a:${(ann.adrs || []).join(',')}`
@@ -2606,11 +2625,14 @@ function renderTree() {
         const refTxt = n.refLabel || 'HEAD';
         const adds = n.totalAdditions || 0;
         const dels = n.totalDeletions || 0;
+        const diffStatHtml = n.diffPending
+          ? '<span class="diff-stat-mini"><span class="muted">計算中…</span></span>'
+          : `<span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span>`;
         const statsList = Array.isArray(n.fileStats) && n.fileStats.length
           ? n.fileStats
           : (Array.isArray(n.paths) ? n.paths.map(p => ({ path: p, status: 'unchanged', additions: 0, deletions: 0 })) : []);
         if (isMin) {
-          cardBodyHtml = `<div class="card-min-meta"><span class="diff-badge">DIFF</span><span class="diff-ref-chip">${esc(refTxt)}</span><span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span></div>`;
+          cardBodyHtml = `<div class="card-min-meta"><span class="diff-badge">DIFF</span><span class="diff-ref-chip">${esc(refTxt)}</span>${diffStatHtml}</div>`;
         } else {
           const shown = statsList.slice(0, 4);
           const moreCnt = Math.max(0, statsList.length - shown.length);
@@ -2620,11 +2642,11 @@ function renderTree() {
                 ${shown.map(f => {
                   const st = f.status || 'M';
                   const stCls = st === 'A' || st === 'U' ? 'add' : (st === 'D' ? 'del' : (st === 'unchanged' ? 'none' : 'mod'));
-                  const stLbl = st === 'unchanged' ? '—' : st;
+                  const stLbl = n.diffPending ? '…' : (st === 'unchanged' ? '—' : st);
                   const statTxt = f.binary
                     ? '<span class="muted">bin</span>'
-                    : (st === 'unchanged'
-                      ? '<span class="muted">無變更</span>'
+                    : (n.diffPending || st === 'unchanged'
+                      ? `<span class="muted">${n.diffPending ? '計算中…' : '無變更'}</span>`
                       : `<span class="add">+${f.additions || 0}</span><span class="del">-${f.deletions || 0}</span>`);
                   return `<div class="diff-card-file" title="${esc(f.path)}">
                     <span class="diff-st ${stCls}">${stLbl}</span>
@@ -2639,7 +2661,7 @@ function renderTree() {
             <div class="diag-meta">
               <span class="diff-badge">DIFF</span>
               <span class="diff-ref-chip" title="比對範圍">${esc(refTxt)}</span>
-              <span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span>
+              ${diffStatHtml}
             </div>`;
         }
       } else if (isExp) {
@@ -2747,11 +2769,14 @@ function renderTree() {
         const refTxt = n.refLabel || 'HEAD';
         const adds = n.totalAdditions || 0;
         const dels = n.totalDeletions || 0;
+        const diffStatHtml = n.diffPending
+          ? '<span class="diff-stat-mini"><span class="muted">計算中…</span></span>'
+          : `<span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span>`;
         const statsList = Array.isArray(n.fileStats) && n.fileStats.length
           ? n.fileStats
           : (Array.isArray(n.paths) ? n.paths.map(p => ({ path: p, status: 'unchanged', additions: 0, deletions: 0 })) : []);
         if (isMin) {
-          cardBodyHtml = `<div class="card-min-meta"><span class="diff-badge">DIFF</span><span class="diff-ref-chip">${esc(refTxt)}</span><span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span></div>`;
+          cardBodyHtml = `<div class="card-min-meta"><span class="diff-badge">DIFF</span><span class="diff-ref-chip">${esc(refTxt)}</span>${diffStatHtml}</div>`;
         } else {
           const shown = statsList.slice(0, 4);
           const moreCnt = Math.max(0, statsList.length - shown.length);
@@ -2761,11 +2786,11 @@ function renderTree() {
                 ${shown.map(f => {
                   const st = f.status || 'M';
                   const stCls = st === 'A' || st === 'U' ? 'add' : (st === 'D' ? 'del' : (st === 'unchanged' ? 'none' : 'mod'));
-                  const stLbl = st === 'unchanged' ? '—' : st;
+                  const stLbl = n.diffPending ? '…' : (st === 'unchanged' ? '—' : st);
                   const statTxt = f.binary
                     ? '<span class="muted">bin</span>'
-                    : (st === 'unchanged'
-                      ? '<span class="muted">無變更</span>'
+                    : (n.diffPending || st === 'unchanged'
+                      ? `<span class="muted">${n.diffPending ? '計算中…' : '無變更'}</span>`
                       : `<span class="add">+${f.additions || 0}</span><span class="del">-${f.deletions || 0}</span>`);
                   return `<div class="diff-card-file" title="${esc(f.path)}">
                     <span class="diff-st ${stCls}">${stLbl}</span>
@@ -2780,7 +2805,7 @@ function renderTree() {
             <div class="diag-meta">
               <span class="diff-badge">DIFF</span>
               <span class="diff-ref-chip" title="比對範圍">${esc(refTxt)}</span>
-              <span class="diff-stat-mini"><span class="add">+${adds}</span><span class="del">-${dels}</span></span>
+              ${diffStatHtml}
             </div>`;
         }
       } else if (isExp) {

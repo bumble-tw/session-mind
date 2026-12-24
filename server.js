@@ -959,6 +959,20 @@ function withOverlays(assembled, groupKey, source) {
   return withExplorations(withSummaries(assembled, source), source);
 }
 
+// git diff 可能要數秒（WSL 更久）：先用已知摘要組樹，背景算完再推送更新
+function refreshGroupDiffs(key, assembled) {
+  return gitDiff.refreshDiffsSignature(assembled, {
+    owner: key,
+    isWanted: () => groupStreams.has(key),
+    onUpdate: () => {
+      const hub = groupStreams.get(key);
+      if (!hub || hub.diffTimer) return;
+      // 多張卡片陸續算完時合併推送，避免每張都重送整棵樹
+      hub.diffTimer = setTimeout(() => { hub.diffTimer = null; notifyGroupStreams(key); }, 300);
+    },
+  });
+}
+
 async function buildGroup(key, { includePayload = true, refreshFiles = includePayload } = {}) {
   if (key.startsWith('agy-')) {
     const convId = key.slice(4);
@@ -979,10 +993,10 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
     let artSig = '';
     let diffSig = '';
     if (refreshFiles) {
-      [diagSig, artSig, diffSig] = await Promise.all([
+      diffSig = refreshGroupDiffs(key, rawA);
+      [diagSig, artSig] = await Promise.all([
         archify.refreshDiagramsSignatureAsync(rawA),
         artifacts.refreshArtifactsSignatureAsync(rawA),
-        gitDiff.refreshDiffsSignatureAsync(rawA),
       ]);
     }
     const ids = [s.id];
@@ -1038,10 +1052,10 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
   let artSig = '';
   let diffSig = '';
   if (refreshFiles) {
-    [diagSig, artSig, diffSig] = await Promise.all([
+    diffSig = refreshGroupDiffs(key, rawA);
+    [diagSig, artSig] = await Promise.all([
       archify.refreshDiagramsSignatureAsync(rawA),
       artifacts.refreshArtifactsSignatureAsync(rawA),
-      gitDiff.refreshDiffsSignatureAsync(rawA),
     ]);
   }
   const isActive = ids.some(id => sessionLive[id])

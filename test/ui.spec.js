@@ -2437,3 +2437,26 @@ test('書籤 hover 預覽：停留約 0.5 秒畫布暫移到該節點，不切�
   await expect(chip).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('切回看過的對話：串流資料還沒到之前就先顯示上次的樹', async ({ page }) => {
+  await waitForDemoTree(page);
+  const dir = path.join(__dirname, 'fixture', 'C--treecache');
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(dir, 'treecache.jsonl'), [
+      { type: 'user', uuid: 'tc-u1', parentUuid: null, sessionId: 'treecache', cwd: 'C:\\treecache', timestamp: '2026-12-04T06:00:00Z', message: { role: 'user', content: '快取測試對話' } },
+      { type: 'assistant', uuid: 'tc-a1', parentUuid: 'tc-u1', sessionId: 'treecache', cwd: 'C:\\treecache', timestamp: '2026-12-04T06:00:05Z', message: { id: 'tc-m1', content: [{ type: 'text', text: '好的' }] } },
+    ].map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    await expect(page.locator('#sessList li')).toHaveCount(2, { timeout: 15000 });
+    await page.locator('#sessList li', { hasText: '快取測試對話' }).click();
+    await expect(page.locator('#nodes .node')).toHaveCount(2);
+
+    // 擋下之後的串流：畫面若出現完整的樹，只可能來自前端快取
+    await page.route('**/stream', route => route.abort());
+    await page.locator('#sessList li').filter({ hasNotText: '快取測試對話' }).click();
+    await expect(page.locator('#nodes .node')).toHaveCount(7);
+    await expect(page.locator('#nodes .node.sel')).toContainText('改成存 SQLite');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -328,3 +328,87 @@ describe('git-diff: 收納匣判斷', () => {
     assert.equal(gd.isDiffMentioned({ source: 'file', diffFilePath: '/r/out/fix.patch' }, '完成'), false);
   });
 });
+
+describe('git-diff: 卡片摘要先回已知結果、背景計算', () => {
+  const waitFor = async (fn, ms = 10000) => {
+    const end = Date.now() + ms;
+    while (!fn()) {
+      if (Date.now() > end) throw new Error('等待逾時');
+      await new Promise(r => setTimeout(r, 20));
+    }
+  };
+  const makeRepo = () => {
+    const repo = makeTmpDir();
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8' });
+    git('init', '-q');
+    fs.writeFileSync(path.join(repo, 'a.js'), 'const a = 1;\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    fs.writeFileSync(path.join(repo, 'a.js'), 'const a = 2;\nconst b = 3;\n');
+    return repo;
+  };
+  const makeTree = (repo, extra = {}) => ({
+    turns: new Map(),
+    out: [{ id: 'd1', kind: 'diff', cwd: repo, refSpec: '', paths: ['a.js'], ...extra }],
+  });
+
+  it('首次不等 git 就回傳 pending，算完通知一次，之後直接套用結果', async () => {
+    gitDiff.clearGitDiffCache();
+    const tree = makeTree(makeRepo());
+    let updates = 0;
+    const first = gitDiff.refreshDiffsSignature(tree, { owner: 'g1', onUpdate: () => { updates++; } });
+    assert.equal(typeof first, 'string', '必須同步回傳，不可等待 git');
+    assert.equal(first, 'd1:pending');
+    assert.equal(tree.out[0].diffPending, true);
+
+    await waitFor(() => updates > 0);
+    const second = gitDiff.refreshDiffsSignature(tree, { owner: 'g1', onUpdate: () => { updates++; } });
+    assert.notEqual(second, first);
+    assert.equal(tree.out[0].diffPending, false);
+    assert.equal(tree.out[0].totalAdditions, 2);
+    assert.equal(tree.out[0].totalDeletions, 1);
+    assert.equal(updates, 1);
+  });
+
+  it('手動重新整理後，卡片摘要立即採用新結果', async () => {
+    gitDiff.clearGitDiffCache();
+    const repo = makeRepo();
+    const tree = makeTree(repo);
+    await gitDiff.computeGitDiff(tree.out[0], { force: true });
+    fs.appendFileSync(path.join(repo, 'a.js'), 'const c = 4;\n');
+    await gitDiff.computeGitDiff(tree.out[0], { force: true });
+    gitDiff.refreshDiffsSignature(tree);
+    assert.equal(tree.out[0].totalAdditions, 3);
+  });
+
+  it('使用者已離開的對話不啟動計算，回來後會重新排入', async () => {
+    gitDiff.clearGitDiffCache();
+    const tree = makeTree(makeRepo());
+    let updates = 0;
+    const onUpdate = () => { updates++; };
+    gitDiff.refreshDiffsSignature(tree, { owner: 'g1', isWanted: () => false, onUpdate });
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal(updates, 0);
+    assert.equal(gitDiff.refreshDiffsSignature(tree, { owner: 'g1', onUpdate }), 'd1:pending');
+    await waitFor(() => updates === 1);
+  });
+
+  it('無法計算的節點會顯示錯誤，不會停在 pending 反覆重試', async () => {
+    gitDiff.clearGitDiffCache();
+    const tree = makeTree('');
+    let updates = 0;
+    const onUpdate = () => { updates++; };
+    gitDiff.refreshDiffsSignature(tree, { onUpdate });
+    await waitFor(() => updates === 1);
+    gitDiff.refreshDiffsSignature(tree, { onUpdate });
+    assert.equal(tree.out[0].diffPending, false);
+    assert.equal(tree.out[0].diffOk, false);
+    await new Promise(r => setTimeout(r, 100));
+    assert.equal(updates, 1);
+  });
+
+  it('只有兩端都是 commit 雜湊才視為不變', () => {
+    for (const ok of ['commit:abc1234', 'abc1234..def5678', 'abc1234...def5678']) assert.equal(gitDiff.isImmutableRef(ok), true, ok);
+    for (const no of ['', '--staged', 'HEAD~1', 'main...HEAD', 'abc1234', 'commit:HEAD', 'abc1234..main']) assert.equal(gitDiff.isImmutableRef(no), false, no);
+  });
+});
