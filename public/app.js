@@ -56,7 +56,7 @@ const state = {
   edgeJump: { key: null, originId: null, targetId: null }, // 紀錄節點連線最近一次點擊跳躍，再點一次跳回原節點
 };
 
-const MAX_TREE_CACHE = 8;
+const MAX_TREE_CACHE = 24;
 function cacheTree(key, tree) {
   if (!key || !tree) return;
   state.treeCache.delete(key);
@@ -1360,6 +1360,8 @@ function openGroup(g, { autoTerm = true } = {}) {
     syncHeaderFromCurrent();
     renderTree();
     renderTermContextBar();
+  } else {
+    renderTree(); // 尚無資料：顯示「載入對話中…」，不要像是回到初始畫面
   }
   connectGroupStream();
   // 通知其他模組（knowledge.js）群組已切換，取代輪詢 state.current
@@ -2354,7 +2356,9 @@ function renderTree() {
       ? `<div class="empty-warn">${ico('alert-circle', 'ico')}<div><b>無法辨識這段對話的紀錄格式</b><br>`
         + `Claude Code 可能更新了對話紀錄格式，Session Mind 需要跟著更新。<br>`
         + `請執行 <code>npm update -g session-mind</code>，若仍無法顯示，歡迎到 GitHub 回報 issue。</div></div>`
-      : '選擇左側的對話，或按「新對話」啟動終端機。';
+      : (state.current && !tree)
+        ? '載入對話中…'
+        : '選擇左側的對話，或按「新對話」啟動終端機。';
   } else if (tree.formatWarning && state.formatWarnedKey !== tree.key) {
     state.formatWarnedKey = tree.key;
     toast('這個對話有部分紀錄無法辨識，Claude Code 可能更新了格式；請嘗試 npm update -g session-mind', 6000);

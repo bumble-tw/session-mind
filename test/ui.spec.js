@@ -2438,6 +2438,30 @@ test('書籤 hover 預覽：停留約 0.5 秒畫布暫移到該節點，不切�
   expect(errors).toEqual([]);
 });
 
+test('切換到沒看過的對話：資料到達前顯示載入中，而不是初始畫面', async ({ page }) => {
+  await waitForDemoTree(page);
+  const dir = path.join(__dirname, 'fixture', 'C--treeloading');
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(dir, 'treeloading.jsonl'), [
+      { type: 'user', uuid: 'tl-u1', parentUuid: null, sessionId: 'treeloading', cwd: 'C:\\treeloading', timestamp: '2026-12-04T06:00:00Z', message: { role: 'user', content: '載入測試對話' } },
+      { type: 'assistant', uuid: 'tl-a1', parentUuid: 'tl-u1', sessionId: 'treeloading', cwd: 'C:\\treeloading', timestamp: '2026-12-04T06:00:05Z', message: { id: 'tl-m1', content: [{ type: 'text', text: '好的' }] } },
+    ].map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    await expect(page.locator('#sessList li')).toHaveCount(2, { timeout: 15000 });
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    await page.route('**/stream', async (route) => { await gate; await route.continue(); });
+    await page.locator('#sessList li', { hasText: '載入測試對話' }).click();
+    await expect(page.locator('#empty')).toBeVisible();
+    await expect(page.locator('#empty')).toHaveText('載入對話中…');
+    release();
+    await expect(page.locator('#nodes .node')).toHaveCount(2);
+    await expect(page.locator('#empty')).toBeHidden();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('切回看過的對話：串流資料還沒到之前就先顯示上次的樹', async ({ page }) => {
   await waitForDemoTree(page);
   const dir = path.join(__dirname, 'fixture', 'C--treecache');

@@ -713,15 +713,41 @@ async function listGroups(sourceFilter = '') {
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
-async function claudeGroupFiles(key, { fresh = false } = {}) {
+// allowStale：畫布串流用。全部紀錄檔的掃描可能很慢（WSL 忙碌時尤其明顯），已知檔案清單時先沿用舊清單，
+// 掃描留在背景，下一輪串流就會用到新清單；剛被 invalidateListCaches 清掉的快取不沿用。
+async function claudeGroupFiles(key, { fresh = false, allowStale = false } = {}) {
   const now = Date.now();
   const hit = groupFilesCache.get(key);
   if (!fresh && hit && (now - hit.at < GROUP_FILES_TTL_MS)) {
     return hit.files;
   }
-  const files = (await listClaudeSessions({ fresh })).filter(s => s.group === key).map(s => s.file);
-  lruSet(groupFilesCache, key, { at: Date.now(), files }, 64);
-  return files;
+  const pick = (list) => list.filter(s => s.group === key).map(s => s.file);
+  const stale = !allowStale || fresh ? null
+    : hit ? hit.files
+      : (claudeListCache.at && claudeListCache.list) ? pick(claudeListCache.list) : null;
+  const scan = listClaudeSessions({ fresh }).then((list) => {
+    const files = pick(list);
+    lruSet(groupFilesCache, key, { at: Date.now(), files }, 64);
+    return files;
+  });
+  if (stale && stale.length) {
+    scan.catch((e) => console.error('背景掃描對話清單失敗：', e.message));
+    return stale;
+  }
+  return scan;
+}
+
+// 單一紀錄檔暫時讀不到（被占用、剛被刪除、WSL 中斷）時沿用已解析的內容，不讓整棵樹都送不出去
+async function updateStateSafe(cache, file, s) {
+  const before = s.offset;
+  try { await s.updateAsync(); } catch (e) {
+    // 讀到一半才失敗：解析進度可能不完整，下次從頭重讀
+    if (s.offset !== before && cache.get(file) === s) cache.delete(file);
+    if (!s._readFailed) console.error('讀取對話紀錄失敗，稍後重試：', e.message);
+    s._readFailed = true;
+    return;
+  }
+  s._readFailed = false;
 }
 
 // ---- 解析狀態快取（動態防抖動 LRU，避免大群組自我驅逐與常駐記憶體膨脹） ------------
@@ -730,7 +756,7 @@ async function getClaudeState(file, minCap = MAX_STATE_CACHE) {
   const cap = Math.max(MAX_STATE_CACHE, minCap);
   let s = lruGet(claudeStates, file);
   if (!s) { s = new SessionState(file); lruSet(claudeStates, file, s, cap); }
-  await s.updateAsync();
+  await updateStateSafe(claudeStates, file, s);
   return s;
 }
 
@@ -739,7 +765,7 @@ async function getSubagentState(file, sessionId, minCap = MAX_SUBAGENT_CACHE) {
   const cap = Math.max(MAX_SUBAGENT_CACHE, minCap);
   let s = lruGet(subagentStates, file);
   if (!s) { s = new SubagentState(file, { sessionId }); lruSet(subagentStates, file, s, cap); }
-  await s.updateAsync();
+  await updateStateSafe(subagentStates, file, s);
   return s;
 }
 
@@ -973,7 +999,7 @@ function refreshGroupDiffs(key, assembled) {
   });
 }
 
-async function buildGroup(key, { includePayload = true, refreshFiles = includePayload } = {}) {
+async function buildGroup(key, { includePayload = true, refreshFiles = includePayload, allowStale = false } = {}) {
   if (key.startsWith('agy-')) {
     const convId = key.slice(4);
     const found = await statAgyTranscript(convId);
@@ -1025,7 +1051,7 @@ async function buildGroup(key, { includePayload = true, refreshFiles = includePa
     return { source: 'agy', a, sts: [s], sig, isActive, payload, json: jsonStr };
   }
 
-  const files = await claudeGroupFiles(key);
+  const files = await claudeGroupFiles(key, { allowStale });
   const minCap = files.length + 4;
   const sts = await mapLimit(files, 12, (f) => getClaudeState(f, minCap));
   const ids = sts.map(s => s.id);
@@ -1254,7 +1280,7 @@ async function runGroupHub(key, hub) {
   hub.running = true;
   if (hub.timer) { clearTimeout(hub.timer); hub.timer = null; }
   try {
-    const res = await buildGroup(key, { includePayload: true });
+    const res = await buildGroup(key, { includePayload: true, allowStale: true });
     hub.isActive = res.isActive;
     hub.lastSig = res.sig;
     hub.lastJson = res.json;
@@ -1278,7 +1304,7 @@ async function runGroupHub(key, hub) {
     if (hub.clients.size) {
       // 執行中或最近 15 秒內有變動的對話每 1 秒更新，靜態歷史對話退避至 2 秒
       scheduleGroupHub(key, hub, hub.isActive ? 1000 : 2000);
-    } else {
+    } else if (groupStreams.get(key) === hub) { // 切走又切回時，同一 key 可能已換成新的 hub
       groupStreams.delete(key);
     }
   }
@@ -1314,7 +1340,7 @@ function streamGroup(req, res, key) {
       hub.clients.delete(client);
       if (!hub.clients.size) {
         if (hub.timer) { clearTimeout(hub.timer); hub.timer = null; }
-        groupStreams.delete(key);
+        if (groupStreams.get(key) === hub) groupStreams.delete(key);
       }
     },
   };
@@ -1324,6 +1350,13 @@ function streamGroup(req, res, key) {
   if (hub.lastSig && hub.lastJson) {
     client.lastSig = hub.lastSig;
     res.write(`event: tree\ndata: ${hub.lastJson}\n\n`);
+  } else {
+    // 最近組過的對話先送上次的樹，不必等重新掃描與解析；有變動時下一輪再推送
+    const cached = groupPayloadCache.get(key);
+    if (cached) {
+      client.lastSig = cached.sig;
+      res.write(`event: tree\ndata: ${cached.json}\n\n`);
+    }
   }
   if (!hub.running) runGroupHub(key, hub);
 }
