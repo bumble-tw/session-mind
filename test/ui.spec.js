@@ -527,6 +527,113 @@ test('有新對話回合寫入時，高亮外框與詳情面板自動跳到最�
   }
 });
 
+for (const onPrev of [false, true]) {
+  test(`自動壓縮產生新節點時，${onPrev ? '正選取前一個節點則照常跟過去' : '選取其他節點則選取、右欄與畫面都不動'}`, async ({ page }) => {
+    const demoFile = path.join(__dirname, 'fixture', 'C--demo', 'demo.jsonl');
+    const origContent = fs.readFileSync(demoFile, 'utf8');
+    try {
+      await waitForDemoTree(page);
+      await expect(page.locator('#nodes .node.sel')).toContainText('改成存 SQLite');
+      if (!onPrev) {
+        await page.locator('#nodes .node', { hasText: '用網頁版，React' }).click();
+        await expect(page.locator('#detailBody')).toContainText('這是 React 版本的骨架');
+      }
+      const view = () => page.evaluate(() => ({ x: state.view.x, y: state.view.y, k: state.view.k }));
+      const before = await view();
+      fs.appendFileSync(demoFile, '\n' + JSON.stringify({
+        type: 'system', subtype: 'compact_boundary',
+        uuid: '44444444-4444-4444-8444-444444444444',
+        parentUuid: null,
+        logicalParentUuid: '3865b28c-7b80-48e1-8fa9-8befa3b3615f',
+        timestamp: '2026-12-04T05:25:00Z', sessionId: 'demo', cwd: 'C:\\demo',
+        content: 'Conversation compacted',
+        compactMetadata: { trigger: 'auto', preTokens: 380000 },
+      }) + '\n', 'utf8');
+      await expect(page.locator('#nodes .node')).toHaveCount(8, { timeout: 5000 });
+      const sel = page.locator('#nodes .node.sel');
+      if (onPrev) {
+        await expect(sel).toContainText('對話已壓縮');
+        expect(await view()).not.toEqual(before);
+      } else {
+        await expect(sel).toContainText('用網頁版，React');
+        await expect(page.locator('#detailBody')).toContainText('這是 React 版本的骨架');
+        expect(await view()).toEqual(before);
+      }
+    } finally {
+      fs.writeFileSync(demoFile, origContent, 'utf8');
+    }
+  });
+}
+
+test('執行過 /clear 的節點前後以虛線分隔，向兩端貫穿整個畫布並跟著平移縮放，收合後隱藏', async ({ page }) => {
+  await waitForDemoTree(page);
+  const divider = page.locator('#clearDividers .clear-divider');
+  await expect(divider).toHaveCount(0);
+  await page.evaluate(() => { state.tree.turns.find(t => t.text.includes('改用 CLI')).cleared = true; });
+  const measure = (view) => page.evaluate((v) => {
+    stopSmoothPan();
+    if (v) { Object.assign(state.view, v); applyView(); }
+    const box = el => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+    const n = state.lastNodes.find(x => x.cleared);
+    const nodeBox = id => box(nodeDomCache.get(id).el);
+    return {
+      canvas: box(document.getElementById('canvas')),
+      line: box(document.querySelector('#clearDividers .clear-divider > i')),
+      after: nodeBox(n.id), before: nodeBox(n.parent),
+    };
+  }, view);
+
+  for (const layout of ['mindmap', 'tree']) {
+    await page.locator(`#layoutSwitch [data-layout="${layout}"]`).click();
+    await page.evaluate(() => { state.lastTreeVisualSig = ''; renderTree(); fitAll(); });
+    await expect(divider).toHaveCount(1);
+    await expect(divider).toHaveText('/clear');
+    await page.screenshot({ path: path.join(SHOT_DIR, `clear-divider-${layout}.png`) });
+    // 原位、平移很遠、放大後：線都貫穿整個畫布，且仍落在清除前後節點之間
+    for (const view of [null, { x: -3000, y: -2003, k: 1 }, { x: 137, y: 91, k: 1.6 }]) {
+      const m = await measure(view);
+      if (layout === 'mindmap') {
+        expect(m.line.t).toBeLessThanOrEqual(m.canvas.t);
+        expect(m.line.b).toBeGreaterThanOrEqual(m.canvas.b);
+        expect(m.line.l).toBeGreaterThan(m.before.r);
+        expect(m.line.r).toBeLessThan(m.after.l);
+      } else {
+        expect(m.line.l).toBeLessThanOrEqual(m.canvas.l);
+        expect(m.line.r).toBeGreaterThanOrEqual(m.canvas.r);
+        expect(m.line.t).toBeGreaterThan(m.before.b);
+        expect(m.line.b).toBeLessThan(m.after.t);
+      }
+    }
+  }
+
+  await page.evaluate(() => {
+    state.collapsed.add(state.lastNodes.find(x => x.cleared).parent);
+    state.lastTreeVisualSig = '';
+    renderTree();
+  });
+  await expect(divider).toHaveCount(0);
+});
+
+test('右欄已顯示某節點時再點同一節點不重新渲染內容，點其他節點仍正常切換', async ({ page }) => {
+  await waitForDemoTree(page);
+  const node = page.locator('#nodes .node', { hasText: '用網頁版，React' });
+  await node.click();
+  await expect(page.locator('#detailBody')).toContainText('這是 React 版本的骨架');
+  await page.evaluate(() => {
+    window.__detailMutations = 0;
+    new MutationObserver(m => { window.__detailMutations += m.length; })
+      .observe(document.getElementById('detailBody'), { childList: true, subtree: true });
+  });
+  const reloaded = page.waitForResponse(r => r.url().includes('/turn?id='));
+  await node.click();
+  await (await reloaded).finished();
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.__detailMutations)).toBe(0);
+
+  await page.locator('#nodes .node', { hasText: '改用 CLI，Python' }).click();
+  await expect(page.locator('#detailBody')).toContainText('用 typer 寫 CLI');
+});
+
 test('Claude 子代理（subagent）應即時長出子分支節點，點開右側可檢視子對話詳情', async ({ page }) => {
   const demoDir = path.join(__dirname, 'fixture', 'C--demo');
   const demoFile = path.join(demoDir, 'demo.jsonl');
@@ -1304,7 +1411,7 @@ test('側卡片收納匣：最終輸出沒提到的 MD 預設收起、提到的�
 });
 
 async function removeSummaryCards(page) {
-  const headers = { origin: 'http://127.0.0.1:4399', 'x-session-mind': '1' };
+  const headers = { origin: `http://127.0.0.1:${Number(process.env.PW_PORT) || 4399}`, 'x-session-mind': '1' };
   const ids = await page.locator('#nodes .node.summary').evaluateAll(els => els.map(e => e.dataset.id)).catch(() => []);
   if (!ids.length) return;
   const r = await page.request.get('/api/groups');

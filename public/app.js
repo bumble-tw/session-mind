@@ -1342,6 +1342,9 @@ function openGroup(g, { autoTerm = true } = {}) {
   nodeDomCache.clear();
   elNodes.innerHTML = '';
   elEdges.innerHTML = '';
+  elClearDividers.innerHTML = '';
+  clearDividers = [];
+  lastClearSig = '';
   state.collapsed.clear();
   state.followLive = true;
   state.autoSelectLatest = !isNarrow();
@@ -1604,6 +1607,46 @@ function layoutTree(root, nodes) {
     c.y = p.y;
     occupy(c.row, c.x, c.x + c.w);
     nextX.set(p.id, c.x + c.w + TREE_SIDE_PAD);
+  }
+}
+
+// ---------- /clear 分隔虛線（向兩端無限延伸） ----------
+// 線畫在畫布（螢幕座標）而非世界座標：元素永遠只有視窗大小，平移縮放時只改 transform，不必繪製超長的 SVG 虛線
+const elClearDividers = $('clearDividers');
+const CLEAR_DASH = 14; // 虛線週期（px），與 style.css 的 --clear-dash 一致
+let clearDividers = []; // [{ pos: 世界座標, el, line }]
+let lastClearSig = '';
+
+// 清除前後節點之間的空隙中線；兩種排版的欄／列都是全圖對齊，延伸出去不會穿過節點。同一空隙的多次 /clear 共用一條
+function syncClearDividers(nodes, byId, isMM) {
+  const at = new Set();
+  for (const n of nodes) {
+    const p = n.cleared && byId.get(n.parent);
+    if (!p || p.x === undefined || n.x === undefined) continue;
+    at.add(isMM ? n.x - MM_H_GAP / 2 : n.y - TREE_ROW_GAP / 2);
+  }
+  const sig = at.size ? `${isMM ? 'v' : 'h'}|${[...at].join(',')}` : '';
+  if (sig === lastClearSig) return;
+  lastClearSig = sig;
+  elClearDividers.classList.toggle('vertical', isMM);
+  elClearDividers.innerHTML = [...at].map(() => '<div class="clear-divider"><i></i><span>/clear</span></div>').join('');
+  clearDividers = [...at].map((pos, i) => {
+    const el = elClearDividers.children[i];
+    return { pos, el, line: el.firstElementChild };
+  });
+  placeClearDividers();
+}
+
+function placeClearDividers() {
+  if (!clearDividers.length) return;
+  const { x, y, k } = state.view;
+  const vertical = elClearDividers.classList.contains('vertical');
+  const along = vertical ? y : x;
+  const phase = ((along % CLEAR_DASH) + CLEAR_DASH) % CLEAR_DASH; // 虛線跟著平移，看起來固定在畫布上
+  for (const { pos, el, line } of clearDividers) {
+    const off = (vertical ? x : y) + pos * k;
+    el.style.transform = vertical ? `translate3d(${off}px,0,0)` : `translate3d(0,${off}px,0)`;
+    line.style.transform = vertical ? `translate3d(0,${phase}px,0)` : `translate3d(${phase}px,0,0)`;
   }
 }
 
@@ -3049,6 +3092,8 @@ function renderTree() {
     ports.push(`<circle class="port ${activeEdge ? 'active' : 'dim'}${n.isBranchStart ? ' branch-start-port' : ''}${isSub ? ' subagent-port' : ''}${isDiag ? ' diagram-port' : ''}" style="--branch:${edgeColor}" cx="${px2}" cy="${py2}" r="3.5"/>`);
   }
 
+  syncClearDividers(nodes, byId, isMM);
+
   // 疊加摘要「載入」連線：摘要節點 → 已載入的對話節點（虛線 Path，可點擊跳躍）
   const tracePaths = [];
   const traceDots = [];
@@ -3107,9 +3152,13 @@ function renderTree() {
       if (isMM && nodes.length <= 16) requestAnimationFrame(() => fitAll());
       else focusNode(cur);
     } else {
-      const shouldJump = state.followLive || !state.selected || state.selected === prevCurrentId;
-      if (shouldJump && cur.id !== 'root') followSelectionTo(cur.id);
-      if (state.followLive) focusNode(cur);
+      // 自動壓縮不是使用者的操作：只有正選取著它的前一個節點時才跟過去，否則選取、右欄與畫面都不動
+      const skipAutoCompact = cur.kind === 'compact' && cur.compactTrigger === 'auto' && state.selected !== cur.parent;
+      if (!skipAutoCompact) {
+        const shouldJump = state.followLive || !state.selected || state.selected === prevCurrentId;
+        if (shouldJump && cur.id !== 'root') followSelectionTo(cur.id);
+        if (state.followLive) focusNode(cur);
+      }
     }
   }
 }
@@ -3972,6 +4021,7 @@ function applyView() {
   if (viewRaf) { cancelAnimationFrame(viewRaf); viewRaf = 0; }
   const { x, y, k } = state.view;
   elWorld.style.transform = `translate3d(${x}px,${y}px,0) scale(${k})`;
+  placeClearDividers();
   // 點陣畫布微移同步：僅在縮放變更時重設 backgroundSize，減少非必要樣式計算
   const grid = Math.max(12, 22 * k);
   if (grid !== lastGridSize) {
@@ -4232,6 +4282,8 @@ async function selectTurn(id, { ensure = true, keepEdgeJump = false } = {}) {
   }
   $('annot').classList.remove('hidden');
   const prevSelected = state.selected;
+  // 右欄已經在顯示這個節點：保留現有內容（捲動位置、展開狀態、iframe），只在資料有變動時局部更新
+  const alreadyShown = prevSelected === id && renderedDetail.id === id && !$('detail').classList.contains('hidden');
   revealStashed(id);
   const el = highlightNode(id);
   // 右欄改看比較窗中的節點時，兩邊對調（比較窗改顯示原本右欄的節點）
@@ -4258,6 +4310,10 @@ async function selectTurn(id, { ensure = true, keepEdgeJump = false } = {}) {
   setDetailMoreOpen(false);
   renderTermContextBar();
   if (ensure && el && !isNarrow()) ensureVisible(el);
+  if (alreadyShown) {
+    await loadDetail(id, false);
+    return;
+  }
   renderedDetail = { id: null, headerSig: '', itemSigs: [] };
   openDetailSteps.clear();
   if (!state.current || fullDetailFor !== `${state.current.key}|${id}`) fullDetailFor = null;
@@ -4340,6 +4396,7 @@ async function loadDetail(id, scrollTop) {
     } else {
       body.innerHTML = `<div class="md">${md(d.exploreExplanation || d.exploreSummary || '')}</div>`;
     }
+    renderedDetail = { id, headerSig, itemSigs: [] };
     return;
   }
   if (d.kind === 'summary') {

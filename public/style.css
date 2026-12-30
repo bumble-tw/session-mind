@@ -505,6 +505,21 @@ button.mini { font-size: 12px; padding: 3px 9px; }
 .canvas.drag .world { will-change: transform; }
 .canvas.smooth-pan .world { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.clear-dividers { --clear-dash: 14px; position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.clear-divider { position: absolute; left: 0; top: 0; width: 100%; height: 0; }
+.clear-dividers.vertical .clear-divider { width: 0; height: 100%; }
+.clear-divider > i {
+  --clear-color: var(--muted);
+  position: absolute; left: calc(-1 * var(--clear-dash)); right: 0; top: -1px; height: 2px;
+  background: repeating-linear-gradient(to right, var(--clear-color) 0 8px, transparent 8px var(--clear-dash));
+}
+.clear-dividers.vertical .clear-divider > i {
+  left: -1px; right: auto; width: 2px; top: calc(-1 * var(--clear-dash)); bottom: 0; height: auto;
+  background: repeating-linear-gradient(to bottom, var(--clear-color) 0 8px, transparent 8px var(--clear-dash));
+}
+.clear-divider > span { position: absolute; left: 10px; bottom: 4px; font-size: 11px; font-weight: 600; line-height: 1; color: var(--muted); }
+.clear-dividers.vertical .clear-divider > span { left: 6px; bottom: 60px; }
+.canvas.smooth-pan :is(.clear-divider, .clear-divider > i) { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
 .edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .edges path.edge {
   fill: none; stroke: var(--branch, var(--line)); stroke-linecap: round;
@@ -2426,6 +2441,7 @@ dialog.new-dialog form { display: flex; flex-direction: column; gap: 9px; }
 @media (forced-colors: active) {
   .node.sel { outline: 2px solid Highlight; outline-offset: 2px; }
   .edges path.edge { stroke: CanvasText; }
+  .clear-divider > i { forced-color-adjust: none; --clear-color: CanvasText; }
   .edges path.edge.active { stroke: Highlight; }
 }
 
